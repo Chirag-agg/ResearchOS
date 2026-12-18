@@ -1,0 +1,53 @@
+# SearXNG settings for ResearchOS. Only overrides are listed; everything else uses SearXNG defaults.
+use_default_settings: true
+
+general:
+  instance_name: "ResearchOS search"
+
+server:
+  # Overridden by the SEARXNG_SECRET environment variable in docker-compose.yml
+  secret_key: "researchos-local-only"
+  # The bot limiter is for public instances; this one only serves the local research agent
+  limiter: false
+  image_proxy: false
+
+search:
+  safe_search: 0
+  # ResearchOS reads results as JSON
+  formats:
+    - html
+    - json
+
+outgoing:
+  request_timeout: 6.0
+  max_request_timeout: 12.0
+  pool_connections: 100
+  pool_maxsize: 20
+
+# Several strong engines ship disabled. Enable a broad mix so research never depends on one
+# engine; SearXNG suspends any engine that starts rate-limiting and the rest keep working.
+engines:
+  - name: google
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: qwant
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: openalex
+    disabled: false
+  - name: crossref
+    disabled: false
+  - name: pubmed
+    disabled: false
+  - name: semantic scholar
+    disabled: false
+  - name: google scholar
+    disabled: false
+  - name: arxiv
+    disabled: false

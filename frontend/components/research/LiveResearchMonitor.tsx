@@ -97,6 +97,7 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
               current_stage: data.stage,
               cpu_percent: data.cpu_percent,
               memory_mb: data.memory_mb,
+              last_message: data.message || prev.last_message,
             };
           });
 
@@ -139,7 +140,9 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
   }, [sessionId]);
 
   const formatTime = (isoString: string) => {
-    const date = new Date(isoString);
+    // Backend returns naive UTC datetimes, so we append 'Z' to force UTC parsing
+    const dateString = isoString.endsWith("Z") ? isoString : `${isoString}Z`;
+    const date = new Date(dateString);
     return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   };
 
@@ -207,6 +210,10 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
               <span className="text-xs text-white/50">Round</span>
               <span className="text-xl">{metrics?.question ? "Iterative" : "1"}</span>
             </div>
+            <div className="flex flex-col gap-1 rounded-lg border border-white/10 bg-white/5 p-3">
+              <span className="text-xs text-white/50">Chunks</span>
+              <span className="text-xl">{status.current_chunk ?? "-"} / {status.total_chunks ?? "-"}</span>
+            </div>
           </div>
 
           <div className="mt-4 flex flex-col gap-1">
@@ -242,10 +249,15 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
       </div>
 
       {/* Middle: Current Action */}
-      {status.current_url && (
+      {(status.current_url || status.last_message) && (
         <div className="glass-card flex flex-col gap-2 p-6">
-          <h3 className="text-sm font-semibold uppercase tracking-wider text-white/50">Current URL</h3>
-          <span className="break-all text-sm text-primary">{status.current_url}</span>
+          <h3 className="text-sm font-semibold uppercase tracking-wider text-white/50">Current Execution State</h3>
+          {status.last_message && (
+            <span className="text-sm text-white/90">{status.last_message}</span>
+          )}
+          {status.current_url && (
+            <span className="break-all text-xs text-primary">{status.current_url}</span>
+          )}
         </div>
       )}
 

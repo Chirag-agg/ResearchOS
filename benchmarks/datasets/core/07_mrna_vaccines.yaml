@@ -1,0 +1,31 @@
+dataset_id: core/07_mrna_vaccines
+question: "How do mRNA vaccines produce immunity, and why were they developed so quickly for COVID-19?"
+metadata:
+  difficulty: "medium"
+  expected_rounds: 2
+  expected_runtime: 900
+  expected_findings: 5
+  domain: "Medicine"
+background:
+  required_findings:
+    - "mRNA encodes the spike protein"
+    - "Lipid nanoparticles deliver the mRNA"
+    - "Cells produce the antigen"
+    - "Immune system produces antibodies and T cells"
+    - "mRNA does not enter the nucleus or alter DNA"
+  stretch_findings:
+    - "Modified nucleosides such as pseudouridine"
+    - "Prior decades of mRNA research"
+ground_truth:
+  - finding: "mRNA vaccines deliver mRNA in lipid nanoparticles so cells translate it into the viral spike protein."
+    source: "general"
+    importance: 5
+    novelty: 2
+  - finding: "The immune system responds to the spike protein with antibodies and T cells."
+    source: "general"
+    importance: 4
+    novelty: 1
+  - finding: "The vaccine sequence could be designed quickly once the viral genome was published."
+    source: "general"
+    importance: 3
+    novelty: 3

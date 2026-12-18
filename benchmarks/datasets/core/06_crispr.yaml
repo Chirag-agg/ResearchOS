@@ -1,0 +1,30 @@
+dataset_id: core/06_crispr
+question: "How does CRISPR-Cas9 edit a target gene?"
+metadata:
+  difficulty: "medium"
+  expected_rounds: 1
+  expected_runtime: 600
+  expected_findings: 4
+  domain: "Biology"
+background:
+  required_findings:
+    - "Guide RNA matches target DNA sequence"
+    - "Cas9 cuts both DNA strands"
+    - "PAM sequence required next to target"
+    - "Repair by non-homologous end joining or homology-directed repair"
+  stretch_findings:
+    - "NGG PAM for SpCas9"
+    - "Off-target effects"
+ground_truth:
+  - finding: "A guide RNA directs the Cas9 nuclease to a complementary DNA sequence."
+    source: "general"
+    importance: 5
+    novelty: 1
+  - finding: "Cas9 creates a double-strand break near a protospacer adjacent motif (PAM)."
+    source: "general"
+    importance: 5
+    novelty: 2
+  - finding: "The cell repairs the break by error-prone non-homologous end joining, disrupting the gene, or by homology-directed repair using a template."
+    source: "general"
+    importance: 4
+    novelty: 2

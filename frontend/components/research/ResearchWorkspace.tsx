@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { LayoutGrid } from "lucide-react";
 import { LiveResearchMonitor } from "./LiveResearchMonitor";
 import { SourceSearch } from "./sources/SourceSearch";
@@ -9,15 +9,16 @@ import { SourceMetrics } from "./sources/SourceMetrics";
 import { SourceList } from "./sources/SourceList";
 import { SourceDetails } from "./sources/SourceDetails";
 import { ReasoningWorkspace } from "./reasoning/ReasoningWorkspace";
-import { getResearchKnowledge, getResearchMetrics, getResearchSources, getResearchTimeline } from "@/lib/api";
-import type { TelemetryEventRead, ResearchMetrics } from "@/types/research";
+import { AnswerPanel } from "./answer/AnswerPanel";
+import { getResearchAnswer, getResearchKnowledge, getResearchMetrics, getResearchSources, getResearchTimeline } from "@/lib/api";
+import type { TelemetryEventRead, ResearchMetrics, ResearchAnswer } from "@/types/research";
 import type { KnowledgeGraphResponse, ResearchSourceRead } from "@/types/workspace";
 import dynamic from "next/dynamic";
 
 const KnowledgeGraphWorkspace = dynamic(() => import("./knowledge/KnowledgeGraphWorkspace").then((m) => m.KnowledgeGraphWorkspace), { ssr: false });
 import { cn } from "@/lib/utils";
 
-type WorkspaceTab = "overview" | "sources" | "knowledge" | "reasoning" | "timeline";
+type WorkspaceTab = "answer" | "overview" | "sources" | "knowledge" | "reasoning" | "timeline";
 
 interface ResearchWorkspaceProps {
     sessionId: string;
@@ -42,6 +43,13 @@ function TabButton({ active, children, onClick }: { active: boolean; children: R
 
 export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
     const [activeTab, setActiveTab] = useState<WorkspaceTab>("overview");
+    // Once the user picks a tab, stop switching to the answer automatically
+    const userPickedTab = useRef(false);
+    const selectTab = (tab: WorkspaceTab) => {
+        userPickedTab.current = true;
+        setActiveTab(tab);
+    };
+    const [answer, setAnswer] = useState<ResearchAnswer | null>(null);
     const [sources, setSources] = useState<ResearchSourceRead[]>([]);
     const [knowledge, setKnowledge] = useState<KnowledgeGraphResponse | null>(null);
     const [timeline, setTimeline] = useState<TelemetryEventRead[]>([]);
@@ -56,11 +64,12 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
 
         async function loadWorkspace() {
             try {
-                const [sourcesRes, knowledgeRes, timelineRes, metricsRes] = await Promise.all([
+                const [sourcesRes, knowledgeRes, timelineRes, metricsRes, answerRes] = await Promise.all([
                     getResearchSources(sessionId).catch(() => ({ session_id: sessionId, sources: [] })),
                     getResearchKnowledge(sessionId).catch(() => ({ nodes: [], edges: [] })),
                     getResearchTimeline(sessionId).catch(() => []),
                     getResearchMetrics(sessionId).catch(() => null),
+                    getResearchAnswer(sessionId).catch(() => null),
                 ]);
 
                 if (!mounted) return;
@@ -71,6 +80,10 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
                 setKnowledge(knowledgeRes);
                 setTimeline(timelineRes);
                 setMetrics(metricsRes);
+                setAnswer(answerRes);
+                if (answerRes && !userPickedTab.current) {
+                    setActiveTab("answer");
+                }
                 setSelectedSourceId((current) => current ?? nextSources[0]?.page_id ?? null);
             } catch (loadError) {
                 console.error("Failed to load research workspace", loadError);
@@ -121,6 +134,10 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
         [knowledge]
     );
 
+    const sessionFinished = timeline.some(
+        (event) => event.stage === "session" && (event.event_type === "completed" || event.event_type === "failed")
+    );
+
     const analyzedCount = sources.filter((source) => source.analysis_status === "analyzed").length;
     const highQualityCount = sources.filter((source) => source.quality_score >= 0.75).length;
     const lowQualityCount = sources.filter((source) => source.quality_score < 0.5).length;
@@ -143,13 +160,16 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
                 </div>
 
                 <div className="flex flex-wrap gap-2">
-                    <TabButton active={activeTab === "overview"} onClick={() => setActiveTab("overview")}>Overview</TabButton>
-                    <TabButton active={activeTab === "sources"} onClick={() => setActiveTab("sources")}>Sources</TabButton>
-                    <TabButton active={activeTab === "knowledge"} onClick={() => setActiveTab("knowledge")}>Knowledge</TabButton>
-                    <TabButton active={activeTab === "reasoning"} onClick={() => setActiveTab("reasoning")}>Reasoning</TabButton>
-                    <TabButton active={activeTab === "timeline"} onClick={() => setActiveTab("timeline")}>Timeline</TabButton>
+                    <TabButton active={activeTab === "answer"} onClick={() => selectTab("answer")}>Answer</TabButton>
+                    <TabButton active={activeTab === "overview"} onClick={() => selectTab("overview")}>Overview</TabButton>
+                    <TabButton active={activeTab === "sources"} onClick={() => selectTab("sources")}>Sources</TabButton>
+                    <TabButton active={activeTab === "knowledge"} onClick={() => selectTab("knowledge")}>Knowledge</TabButton>
+                    <TabButton active={activeTab === "reasoning"} onClick={() => selectTab("reasoning")}>Reasoning</TabButton>
+                    <TabButton active={activeTab === "timeline"} onClick={() => selectTab("timeline")}>Timeline</TabButton>
                 </div>
             </div>
+
+            {activeTab === "answer" && <AnswerPanel answer={answer} sessionStatus={sessionFinished ? "finished" : "running"} />}
 
             {activeTab === "overview" && <LiveResearchMonitor sessionId={sessionId} />}
 
@@ -207,7 +227,7 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
                         <div className="flex flex-col gap-3">
                             {timeline.length ? timeline.map((event) => (
                                 <div key={event.id} className="flex gap-4 rounded-2xl border border-white/10 bg-white/5 p-4">
-                                    <div className="shrink-0 text-xs text-white/45">{new Date(event.timestamp).toLocaleTimeString()}</div>
+                                    <div className="shrink-0 text-xs text-white/45">{new Date(event.timestamp.endsWith('Z') ? event.timestamp : `${event.timestamp}Z`).toLocaleTimeString()}</div>
                                     <div>
                                         <div className="text-sm font-medium text-white">{event.event_type.replace(/_/g, " ")}</div>
                                         <div className="text-sm text-white/60">{event.message}</div>

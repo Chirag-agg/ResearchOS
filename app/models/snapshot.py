@@ -5,7 +5,7 @@ import os
 import hashlib
 import msgpack
 import zstandard as zstd
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 class KnowledgeSnapshot(SQLModel, table=True):
     """

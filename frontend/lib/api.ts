@@ -4,6 +4,7 @@ import type {
   LiveResearchStatus,
   TelemetryEventRead,
   ResearchMetrics,
+  ResearchAnswer,
 } from "@/types/research";
 import type {
   KnowledgeGraphResponse,
@@ -246,4 +247,27 @@ export async function getResearchReasoning(
   }
 
   return (await parseJsonResponse(response)) as ReasoningResponse;
+}
+
+/**
+ * Fetch the final cited answer for a session. Resolves to null while no answer exists yet.
+ */
+export async function getResearchAnswer(sessionId: string): Promise<ResearchAnswer | null> {
+  const response = await fetch(`${getApiBaseUrl()}/api/v1/research/${sessionId}/answer`, {
+    headers: { Accept: "application/json" },
+  });
+
+  if (response.status === 404) {
+    return null;
+  }
+
+  if (!response.ok) {
+    const data = await parseJsonResponse(response).catch(() => null);
+    throw new ApiError(
+      extractErrorMessage(data, `Failed to fetch answer (${response.status})`),
+      response.status
+    );
+  }
+
+  return (await parseJsonResponse(response)) as ResearchAnswer;
 }

@@ -1,0 +1,31 @@
+dataset_id: core/09_financial_crisis_2008
+question: "What were the main causes of the 2008 global financial crisis?"
+metadata:
+  difficulty: "medium"
+  expected_rounds: 2
+  expected_runtime: 900
+  expected_findings: 5
+  domain: "Economics"
+background:
+  required_findings:
+    - "Subprime mortgage lending"
+    - "Mortgage-backed securities and CDOs"
+    - "High leverage at financial institutions"
+    - "Housing price bubble collapse"
+    - "Lehman Brothers bankruptcy"
+  stretch_findings:
+    - "Credit default swaps"
+    - "Credit rating agencies"
+ground_truth:
+  - finding: "Lenders issued large numbers of subprime mortgages to borrowers with weak credit."
+    source: "general"
+    importance: 5
+    novelty: 1
+  - finding: "Mortgages were securitized into mortgage-backed securities and CDOs that spread risk through the financial system."
+    source: "general"
+    importance: 5
+    novelty: 2
+  - finding: "The bankruptcy of Lehman Brothers in September 2008 triggered a global credit freeze."
+    source: "general"
+    importance: 4
+    novelty: 1

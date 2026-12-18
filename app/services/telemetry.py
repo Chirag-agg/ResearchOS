@@ -719,6 +719,7 @@ class TelemetryService:
             llm_calls=0,
             input_tokens=0,
             output_tokens=0,
+            last_message=None,
         )
 
         if not events:
@@ -729,6 +730,12 @@ class TelemetryService:
         status.current_stage = latest_event.stage.value if hasattr(latest_event.stage, "value") else str(latest_event.stage)
         status.cpu_percent = latest_event.cpu_percent or 0.0
         status.memory_mb = latest_event.memory_mb or 0.0
+
+        # Most recent message
+        for event in reversed(events):
+            if event.message:
+                status.last_message = event.message
+                break
 
         # Current URL is the most recent URL seen in any event
         for event in reversed(events):

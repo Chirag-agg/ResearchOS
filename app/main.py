@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from typing import Dict
+import logging
 import sys
 import asyncio
 
@@ -14,6 +15,9 @@ from app.api.v1.router import api_router
 from app.events.bus import EventBus
 from app.events.logger import EventLogger
 from app.services.telemetry import TelemetryService
+from app.repositories.session import SessionRepository
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -25,6 +29,12 @@ async def lifespan(app: FastAPI):
     """
     # Initialize database
     await init_db()
+
+    # Sessions still RUNNING were cut off when the previous server process stopped
+    async with async_session_maker() as session:
+        interrupted = await SessionRepository(session).fail_interrupted_sessions()
+    if interrupted:
+        logger.warning("Marked %d interrupted research session(s) as FAILED", interrupted)
 
     # Initialize event infrastructure
     event_bus = EventBus()

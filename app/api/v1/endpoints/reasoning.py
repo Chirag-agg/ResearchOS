@@ -21,7 +21,7 @@ from app.api.deps import (
     get_validation_repository,
     get_followup_query_repository,
 )
-from app.models.claim import ClaimCandidate
+from app.models.claim import ExtractedClaim
 from app.models.event import EventType, ResearchEvent
 from app.models.followup import FollowupQuery
 from app.models.gap import ResearchGap

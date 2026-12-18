@@ -9,3 +9,101 @@ ieee.org: 95
 github.com: 70
 medium.com: 25
 reddit.com: 20
+
+# Scholarly publishers, indexes and venues
+neurips.cc: 95
+openreview.net: 90
+aclanthology.org: 95
+proceedings.mlr.press: 92
+jmlr.org: 95
+springer.com: 90
+link.springer.com: 90
+sciencedirect.com: 90
+wiley.com: 90
+onlinelibrary.wiley.com: 90
+cell.com: 95
+thelancet.com: 97
+nejm.org: 98
+bmj.com: 95
+plos.org: 88
+frontiersin.org: 80
+mdpi.com: 70
+pnas.org: 96
+royalsocietypublishing.org: 92
+iop.org: 90
+aps.org: 94
+acs.org: 92
+biorxiv.org: 80
+medrxiv.org: 80
+ssrn.com: 75
+nber.org: 92
+europepmc.org: 92
+ncbi.nlm.nih.gov: 98
+openalex.org: 85
+crossref.org: 85
+doi.org: 85
+dblp.org: 85
+scholar.archive.org: 80
+
+# Reference, official and standards bodies
+wikipedia.org: 80
+britannica.com: 85
+who.int: 95
+cdc.gov: 97
+fda.gov: 96
+nist.gov: 96
+w3.org: 92
+ietf.org: 94
+rfc-editor.org: 94
+imf.org: 93
+worldbank.org: 92
+oecd.org: 92
+federalreserve.gov: 96
+bis.org: 92
+ecb.europa.eu: 94
+europa.eu: 88
+un.org: 90
+
+# Research labs and engineering documentation
+research.google: 88
+ai.googleblog.com: 85
+deepmind.google: 88
+openai.com: 82
+anthropic.com: 82
+ai.meta.com: 85
+microsoft.com: 80
+nvidia.com: 80
+huggingface.co: 82
+pytorch.org: 88
+tensorflow.org: 88
+docs.python.org: 92
+developer.mozilla.org: 92
+learn.microsoft.com: 85
+aws.amazon.com: 82
+cloud.google.com: 85
+kernel.org: 90
+postgresql.org: 90
+
+# Reputable news and science journalism
+reuters.com: 88
+apnews.com: 88
+bbc.co.uk: 85
+bbc.com: 85
+nytimes.com: 82
+theguardian.com: 80
+economist.com: 85
+ft.com: 85
+wsj.com: 83
+bloomberg.com: 83
+arstechnica.com: 78
+quantamagazine.org: 88
+scientificamerican.com: 85
+newscientist.com: 80
+technologyreview.com: 82
+wired.com: 72
+
+# Community and user-generated content
+stackoverflow.com: 70
+stackexchange.com: 70
+towardsdatascience.com: 40
+quora.com: 20

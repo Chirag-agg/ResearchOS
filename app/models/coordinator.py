@@ -1,6 +1,7 @@
 from uuid import UUID
 from typing import List, Optional
-from sqlmodel import SQLModel
+from pydantic import field_validator
+from sqlmodel import SQLModel, Field
 from app.models.claim import ClaimRead
 
 
@@ -24,10 +25,18 @@ class IterativeResearchRequest(SQLModel):
     """
     Request DTO payload to trigger iterative loop research.
     """
-    question: str
-    max_rounds: Optional[int] = None
-    confidence_threshold: Optional[float] = None
+    question: str = Field(min_length=3, max_length=2000)
+    max_rounds: Optional[int] = Field(default=None, ge=1, le=10)
+    confidence_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     session_id: Optional[UUID] = None
+
+    @field_validator("question")
+    @classmethod
+    def _strip_question(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if len(value) < 3:
+            raise ValueError("question must contain at least 3 non-space characters")
+        return value
 
 
 
@@ -55,8 +64,12 @@ class IterativeResearchRunResult(SQLModel):
     final_coverage_score: float
     final_confidence_score: float
     total_concepts: int
-    stopped_reason: str  # "threshold_reached", "max_rounds_reached", "failed"
+    # "threshold_reached", "max_rounds_reached", "no_more_queries", "no_new_sources", "analysis_failed"
+    stopped_reason: str
     round_metrics: List[IterativeResearchRoundMetrics]
+    sub_questions: List[str] = []
+    answer_id: Optional[UUID] = None
+    answer_markdown: Optional[str] = None
 
 
 class IterativeResearchLaunchResponse(SQLModel):

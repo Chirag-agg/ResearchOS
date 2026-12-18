@@ -98,15 +98,11 @@ async def test_scraper_fetch_and_extract_success():
     """
     service = ScraperService(timeout_ms=5000, html_storage_dir="test_storage/html")
 
-    # Mock the BrowserManager
-    mock_page = AsyncMock()
-    mock_page.goto = AsyncMock()
-    mock_page.title = AsyncMock(return_value="Test Page Title")
-    mock_page.content = AsyncMock(return_value="<html><body>Hello World</body></html>")
-    mock_page.close = AsyncMock()
-
+    # Mock the BrowserManager: fetch returns (title, raw_html)
     service._browser_manager = AsyncMock(spec=BrowserManager)
-    service._browser_manager.new_page = AsyncMock(return_value=mock_page)
+    service._browser_manager.fetch = AsyncMock(
+        return_value=("Test Page Title", "<html><body>Hello World</body></html>")
+    )
     service._browser_manager.timeout_ms = 5000
 
     extracted_text = "This is extracted content. " * 50  # ~300 words
@@ -125,9 +121,7 @@ async def test_scraper_fetch_and_extract_success():
     assert result.raw_html_path == "test_storage/html/abc123.html"
     assert result.extraction_quality_score == 0.5  # 300 words → medium
     assert result.canonical_url is not None
-
-    # Verify page was closed
-    mock_page.close.assert_called_once()
+    service._browser_manager.fetch.assert_awaited_once_with("https://example.com/article")
 
 
 async def test_scraper_fetch_and_extract_timeout():
@@ -136,12 +130,8 @@ async def test_scraper_fetch_and_extract_timeout():
     """
     service = ScraperService(timeout_ms=5000, html_storage_dir="test_storage/html")
 
-    mock_page = AsyncMock()
-    mock_page.goto = AsyncMock(side_effect=Exception("Timeout 30000ms exceeded"))
-    mock_page.close = AsyncMock()
-
     service._browser_manager = AsyncMock(spec=BrowserManager)
-    service._browser_manager.new_page = AsyncMock(return_value=mock_page)
+    service._browser_manager.fetch = AsyncMock(side_effect=Exception("Timeout 30000ms exceeded"))
     service._browser_manager.timeout_ms = 5000
 
     result = await service.fetch_and_extract("https://slow-site.com")
@@ -151,8 +141,6 @@ async def test_scraper_fetch_and_extract_timeout():
     assert "Timeout" in result.error_message
     assert result.url == "https://slow-site.com"
 
-    mock_page.close.assert_called_once()
-
 
 async def test_scraper_fetch_and_extract_failure():
     """
@@ -160,12 +148,8 @@ async def test_scraper_fetch_and_extract_failure():
     """
     service = ScraperService(timeout_ms=5000, html_storage_dir="test_storage/html")
 
-    mock_page = AsyncMock()
-    mock_page.goto = AsyncMock(side_effect=ConnectionError("Connection refused"))
-    mock_page.close = AsyncMock()
-
     service._browser_manager = AsyncMock(spec=BrowserManager)
-    service._browser_manager.new_page = AsyncMock(return_value=mock_page)
+    service._browser_manager.fetch = AsyncMock(side_effect=ConnectionError("Connection refused"))
     service._browser_manager.timeout_ms = 5000
 
     result = await service.fetch_and_extract("https://broken-site.com")
@@ -173,6 +157,40 @@ async def test_scraper_fetch_and_extract_failure():
     assert result.fetch_status == "failed"
     assert "ConnectionError" in result.error_message
     assert "Connection refused" in result.error_message
+
+
+async def test_scraper_routes_pdf_urls_to_pdf_extraction():
+    """
+    PDF links bypass the browser (Chromium only downloads them) and go through pypdf.
+    """
+    service = ScraperService(timeout_ms=5000, html_storage_dir="test_storage/html")
+    service._browser_manager = AsyncMock(spec=BrowserManager)
+    service._browser_manager.timeout_ms = 5000
+
+    pdf_result = PageContent(url="https://example.com/paper.pdf", content="Paper text", fetch_status="success")
+    with patch.object(ScraperService, "_fetch_pdf", new_callable=AsyncMock, return_value=pdf_result) as mock_pdf:
+        result = await service.fetch_and_extract("https://example.com/paper.pdf")
+
+    mock_pdf.assert_awaited_once_with("https://example.com/paper.pdf")
+    service._browser_manager.fetch.assert_not_called()
+    assert result.content == "Paper text"
+
+
+async def test_scraper_falls_back_to_pdf_when_browser_downloads():
+    """
+    URLs without a .pdf suffix that serve a PDF make Chromium start a download; retry as PDF.
+    """
+    service = ScraperService(timeout_ms=5000, html_storage_dir="test_storage/html")
+    service._browser_manager = AsyncMock(spec=BrowserManager)
+    service._browser_manager.fetch = AsyncMock(side_effect=Exception("Download is starting"))
+    service._browser_manager.timeout_ms = 5000
+
+    pdf_result = PageContent(url="https://example.com/download?id=1", content="Paper text", fetch_status="success")
+    with patch.object(ScraperService, "_fetch_pdf", new_callable=AsyncMock, return_value=pdf_result) as mock_pdf:
+        result = await service.fetch_and_extract("https://example.com/download?id=1")
+
+    mock_pdf.assert_awaited_once()
+    assert result.fetch_status == "success"
 
 
 # --- FetchedPageRepository Tests ---
@@ -332,3 +350,51 @@ async def test_fetch_endpoint_no_search_results(client, db_session: AsyncSession
     )
     assert response.status_code == 400
     assert "no search results" in response.json()["detail"].lower()
+
+
+# --- BrowserManager start-up under concurrency ---
+
+async def test_concurrent_fetches_wait_for_browser_launch():
+    """Fetches issued while Chromium is still launching must wait, not hit a half-started browser."""
+    import asyncio as _asyncio
+
+    manager = BrowserManager(timeout_ms=1000)
+
+    async def slow_start(self):
+        await _asyncio.sleep(0.3)
+        self._context = MagicMock()
+
+    async def fake_fetch(self, url):
+        assert self._context is not None, "fetch ran before the browser was ready"
+        return ("Title", f"<html>{url}</html>")
+
+    async def noop_stop(self):
+        self._context = None
+
+    with patch.object(BrowserManager, "_start_playwright", slow_start), \
+         patch.object(BrowserManager, "_do_fetch", fake_fetch), \
+         patch.object(BrowserManager, "_stop_playwright", noop_stop):
+        try:
+            results = await _asyncio.gather(*(manager.fetch(f"https://e.com/{i}") for i in range(8)))
+        finally:
+            await manager.stop()
+
+    assert [r[1] for r in results] == [f"<html>https://e.com/{i}</html>" for i in range(8)]
+
+
+async def test_browser_launch_failure_is_reported_instead_of_hanging():
+    import asyncio as _asyncio
+    from app.services.scraper import ScraperError
+
+    manager = BrowserManager(timeout_ms=1000)
+
+    async def failing_start(self):
+        raise RuntimeError("chromium missing")
+
+    async def noop_stop(self):
+        pass
+
+    with patch.object(BrowserManager, "_start_playwright", failing_start), \
+         patch.object(BrowserManager, "_stop_playwright", noop_stop):
+        with pytest.raises(ScraperError, match="chromium missing"):
+            await _asyncio.wait_for(manager.fetch("https://e.com"), timeout=5)

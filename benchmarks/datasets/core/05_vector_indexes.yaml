@@ -1,0 +1,31 @@
+dataset_id: core/05_vector_indexes
+question: "How do HNSW and IVF indexes for approximate nearest neighbor vector search differ, and what are their trade-offs?"
+metadata:
+  difficulty: "hard"
+  expected_rounds: 2
+  expected_runtime: 900
+  expected_findings: 5
+  domain: "Information Retrieval"
+background:
+  required_findings:
+    - "HNSW multi-layer graph"
+    - "IVF clusters vectors with k-means"
+    - "IVF searches nprobe clusters"
+    - "HNSW higher memory usage"
+    - "Recall versus speed trade-off"
+  stretch_findings:
+    - "Product quantization compression"
+    - "HNSW parameters M and efSearch"
+ground_truth:
+  - finding: "HNSW builds a hierarchical navigable small world graph and searches it greedily from the top layer down."
+    source: "arxiv.org"
+    importance: 5
+    novelty: 2
+  - finding: "IVF partitions vectors into clusters and only searches the clusters nearest to the query."
+    source: "general"
+    importance: 5
+    novelty: 2
+  - finding: "IVF is often combined with product quantization to reduce memory."
+    source: "general"
+    importance: 3
+    novelty: 3

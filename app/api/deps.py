@@ -284,55 +284,15 @@ def get_strategy_learning_engine() -> StrategyLearningEngine:
 
 
 def get_iterative_research_coordinator(
-    llm_service=Depends(get_llm_service),
-    retrieval_pipeline: RetrievalPipeline = Depends(get_retrieval_pipeline),
-    page_understanding_service: PageUnderstandingService = Depends(get_page_understanding_service),
-    knowledge_builder_service=Depends(get_knowledge_builder_service),
-    gap_discovery_service=Depends(get_gap_discovery_service),
-    research_planner_service=Depends(get_research_planner_service),
+    session: AsyncSession = Depends(get_db),
     event_bus=Depends(get_event_bus),
-    session_repo=Depends(get_session_repository),
-    query_repo=Depends(get_query_repository),
-    search_result_repo=Depends(get_search_result_repository),
-    fetched_page_repo=Depends(get_fetched_page_repository),
-    page_knowledge_repo=Depends(get_page_knowledge_repository),
-    knowledge_repo=Depends(get_knowledge_repository),
-    gap_repo=Depends(get_gap_repository),
-    followup_repo=Depends(get_followup_query_repository),
-    strategy_service=Depends(get_strategy_learning_engine),
-    strategy_repo=Depends(get_strategy_repository),
-    claim_repo=Depends(get_claim_repository),
-    validation_repo=Depends(get_validation_repository),
-    claim_extractor=Depends(get_claim_extractor),
-    claim_validator=Depends(get_claim_validator),
 ) -> IterativeResearchCoordinator:
     """
     Dependency injector for the IterativeResearchCoordinator orchestration service.
     """
+    from app.services.research_factory import build_iterative_coordinator
+
     telemetry = TelemetryService(session_maker=_telemetry_session_maker)
-    return IterativeResearchCoordinator(
-        llm_service=llm_service,
-        retrieval_pipeline=retrieval_pipeline,
-        page_understanding_service=page_understanding_service,
-        knowledge_builder_service=knowledge_builder_service,
-        gap_discovery_service=gap_discovery_service,
-        research_planner_service=research_planner_service,
-        event_bus=event_bus,
-        session_repo=session_repo,
-        query_repo=query_repo,
-        search_result_repo=search_result_repo,
-        fetched_page_repo=fetched_page_repo,
-        page_knowledge_repo=page_knowledge_repo,
-        knowledge_repo=knowledge_repo,
-        gap_repo=gap_repo,
-        followup_repo=followup_repo,
-        claim_extractor=claim_extractor,
-        claim_validator=claim_validator,
-        strategy_service=strategy_service,
-        strategy_repo=strategy_repo,
-        claim_repo=claim_repo,
-        validation_repo=validation_repo,
-        telemetry=telemetry,
-    )
+    return build_iterative_coordinator(db_session=session, event_bus=event_bus, telemetry=telemetry)
 
 

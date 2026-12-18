@@ -207,7 +207,7 @@ async def test_claim_extractor_question_aware():
         payload = call_kwargs["json"]
         assert "prompt" in payload
         assert "Research Question: What are vector databases?" in payload["prompt"]
-        assert "extract ONLY factual claims" in payload["prompt"]
+        assert "Extract ONLY factual claims" in payload["prompt"]
 
 
 # --- Repository Tests ---

@@ -1,0 +1,31 @@
+dataset_id: core/01_transformer
+question: "What are the core components of the transformer architecture introduced in 'Attention Is All You Need'?"
+metadata:
+  difficulty: "easy"
+  expected_rounds: 1
+  expected_runtime: 600
+  expected_findings: 5
+  domain: "AI"
+background:
+  required_findings:
+    - "Self-attention mechanism"
+    - "Multi-head attention"
+    - "Position-wise feed-forward networks"
+    - "Positional encoding"
+    - "Encoder and decoder stacks"
+  stretch_findings:
+    - "Sinusoidal positional encodings"
+    - "Residual connections with layer normalization"
+ground_truth:
+  - finding: "The transformer relies entirely on attention and dispenses with recurrence and convolutions."
+    source: "arxiv.org"
+    importance: 5
+    novelty: 3
+  - finding: "Scaled dot-product attention divides query-key dot products by the square root of the key dimension."
+    source: "arxiv.org"
+    importance: 4
+    novelty: 2
+  - finding: "The base model stacks 6 encoder layers and 6 decoder layers."
+    source: "arxiv.org"
+    importance: 3
+    novelty: 2

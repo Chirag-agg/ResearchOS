@@ -33,3 +33,27 @@ class BaseConnector(ABC):
         and return an empty list or partial list, while recording metrics.
         """
         pass
+
+
+class ThrottledConnector(BaseConnector):
+    """
+    Base for public APIs with strict rate limits (arXiv, Semantic Scholar).
+    Serialises requests from one connector instance and spaces them out.
+    """
+
+    # Minimum seconds between two requests to the same API
+    min_interval: float = 1.0
+
+    async def _throttle(self) -> None:
+        import asyncio
+        import time
+
+        lock = getattr(self, "_throttle_lock", None)
+        if lock is None:
+            lock = self._throttle_lock = asyncio.Lock()
+        async with lock:
+            last = getattr(self, "_last_request_at", 0.0)
+            wait = self.min_interval - (time.monotonic() - last)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._last_request_at = time.monotonic()

@@ -42,21 +42,21 @@ export const RESEARCH_MODES: ResearchModeConfig[] = [
   {
     id: "quick",
     label: "Quick",
-    estimatedTime: "30 seconds",
+    estimatedTime: "~10 min",
     maxRounds: 1,
     confidenceThreshold: 0.75,
   },
   {
     id: "deep",
     label: "Deep",
-    estimatedTime: "2 minutes",
+    estimatedTime: "20–35 min",
     maxRounds: 3,
     confidenceThreshold: 0.8,
   },
   {
     id: "technical",
     label: "Technical",
-    estimatedTime: "3 minutes",
+    estimatedTime: "30–60 min",
     maxRounds: 5,
     confidenceThreshold: 0.9,
   },
@@ -88,6 +88,7 @@ export interface LiveResearchStatus {
   llm_calls: number;
   input_tokens: number;
   output_tokens: number;
+  last_message?: string | null;
 }
 
 export interface TelemetryEventRead {
@@ -136,4 +137,30 @@ export interface ResearchMetrics {
   tokens_per_claim?: number | null;
   tokens_per_validated_claim?: number | null;
   most_expensive_stage?: string | null;
+}
+
+export interface AnswerCitation {
+  number: number;
+  url: string;
+  title?: string | null;
+  page_id?: string | null;
+  passage: string;
+}
+
+export interface SubQuestionStatus {
+  sub_question: string;
+  status: "answered" | "partial" | "unanswered" | string;
+}
+
+export interface ResearchAnswer {
+  id: string;
+  session_id: string;
+  question: string;
+  answer_markdown: string;
+  citations: AnswerCitation[];
+  sub_questions: SubQuestionStatus[];
+  coverage: number;
+  sources_considered: number;
+  model_name: string;
+  created_at: string;
 }

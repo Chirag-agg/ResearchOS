@@ -2,12 +2,13 @@ import json
 import logging
 import asyncio
 import httpx
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from uuid import UUID
 
 from app.models.knowledge import KnowledgeNode, KnowledgeEdge
 from app.models.gap import ResearchGap, GapPriority
 from app.models.llm_metrics import LLMCallMetrics
+from app.services.ollama_utils import ollama_format, ollama_options, post_generate
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +35,16 @@ class GapDiscoveryService:
         question: str,
         nodes: List[KnowledgeNode],
         edges: List[KnowledgeEdge],
-        validated_claims: List[Any] = None
+        validated_claims: List[Any] = None,
+        sub_questions: Optional[List[str]] = None,
+        max_claims: int = 60,
     ) -> Dict[str, Any]:
         """
-        Analyses the research question against existing knowledge nodes and edges
-        to identify gaps.
+        Analyses the research question against existing knowledge nodes, edges and
+        validated claims to identify gaps. When sub-questions are given, each one is
+        graded as answered/partial/unanswered and "coverage" is the answered fraction.
         """
+        sub_questions = [q.strip() for q in (sub_questions or []) if q and q.strip()]
         # Compile nodes & edges text
         nodes_info = []
         for node in nodes:
@@ -55,16 +60,20 @@ class GapDiscoveryService:
         claims_text = ""
         if validated_claims:
             claims_info = []
-            for i, claim in enumerate(validated_claims):
+            # Keep the best-supported claims so the prompt fits in the context window
+            ranked_claims = sorted(
+                validated_claims,
+                key=lambda c: (getattr(c, "support_score", 0.0) or 0.0, getattr(c, "confidence_score", 0.0) or 0.0),
+                reverse=True,
+            )[:max_claims]
+            for i, claim in enumerate(ranked_claims):
                 # Only include SUPPORTED and WEAK_SUPPORT claims (UNSUPPORTED are filtered out earlier)
                 claims_info.append(
-                    f"- Claim: {claim.claim_text}\n"
-                    f"  Evidence: {claim.evidence_snippet}\n"
-                    f"  Extraction Confidence: {claim.confidence_score}\n"
-                    f"  Validation Status: {claim.validation_status}\n"
-                    f"  Support Score: {claim.support_score}"
+                    f"- Claim: {claim.claim_text} [{claim.validation_status}]"
                 )
             claims_text = "\n".join(claims_info) if claims_info else "No validated claims found."
+
+        sub_questions_text = "\n".join(f"- {q}" for q in sub_questions) if sub_questions else "None listed."
 
         # Build mapping of node ID to concept name for edge formatting
         node_id_to_concept = {node.id: node.concept for node in nodes}
@@ -83,21 +92,33 @@ class GapDiscoveryService:
             "Your task is to identify missing knowledge areas (research gaps) relative to the original research Question. "
             "Do NOT propose new search actions. Only evaluate what we know and what critical aspects of the Question "
             "are left unanswered or require further exploration.\n\n"
-            "Produce a single JSON object containing three keys:\n"
+            "Produce a single JSON object containing four keys:\n"
             "1. \"known_topics\": A list of strings representing the main topics or concepts that are well-covered "
             "   by our current knowledge base and validated claims.\n"
             "2. \"missing_topics\": A list of objects representing the missing or under-explored knowledge areas relative to the Question. "
             "   Each object must have:\n"
-            "     - \"topic\": The name of the missing topic (keep it concise, e.g., \"Performance evaluation on GPU cluster\").\n"
+            "     - \"topic\": A concise name for the missing topic, phrased in the terms of the Question.\n"
             "     - \"reason\": A detailed explanation of why this topic is considered a gap relative to the Question.\n"
             "     - \"priority\": Must be exactly one of: \"high\", \"medium\", \"low\".\n"
-            "3. \"confidence\": A float value between 0.0 and 1.0 representing your overall confidence in this gap analysis.\n\n"
+            "3. \"sub_question_status\": For EACH sub-question listed below, an object with:\n"
+            "     - \"sub_question\": The sub-question text, copied exactly.\n"
+            "     - \"status\": \"answered\" if the claims state a specific answer, \"partial\" if they only touch on it, "
+            "\"unanswered\" otherwise.\n"
+            "   Use an empty list if no sub-questions are listed.\n"
+            "4. \"confidence\": A float between 0.0 and 1.0: how completely the current claims answer the Question "
+            "(0.0 = nothing useful yet, 1.0 = every aspect answered with specific evidence).\n\n"
             "Rules:\n"
             "- Focus ONLY on gaps that are relevant to answering the original Question.\n"
+            "- Every missing topic must come from the Question or one of its sub-questions. Do NOT add tangential "
+            "aspects the Question does not ask about (hardware, robustness, ethics, applications, future work, ...).\n"
+            "- Return at most 4 missing topics, most important first.\n"
             "- Rely on the provided concepts, relationships, and validated claims to assess coverage.\n"
             "- When assessing what is well-covered, consider both the knowledge graph and the validated claims.\n"
+            "- Be strict: a topic is only covered if a validated claim states it specifically. Concepts merely named "
+            "in the knowledge graph do NOT count as answered.\n"
             "- Respond ONLY with a JSON object containing the specified keys.\n\n"
             f"Research Question:\n{question}\n\n"
+            f"Sub-questions:\n{sub_questions_text}\n\n"
             f"Current Concepts/Nodes:\n{nodes_text}\n\n"
             f"Current Relationships/Edges:\n{edges_text}\n\n"
             f"Validated Claims:\n{claims_text}\n\n"
@@ -109,10 +130,12 @@ class GapDiscoveryService:
             "properties": {
                 "known_topics": {
                     "type": "array",
+                    "maxItems": 10,
                     "items": { "type": "string" }
                 },
                 "missing_topics": {
                     "type": "array",
+                    "maxItems": 4,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -123,16 +146,29 @@ class GapDiscoveryService:
                         "required": ["topic", "reason", "priority"]
                     }
                 },
+                "sub_question_status": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "sub_question": { "type": "string" },
+                            "status": { "type": "string", "enum": ["answered", "partial", "unanswered"] }
+                        },
+                        "required": ["sub_question", "status"]
+                    }
+                },
                 "confidence": { "type": "number" }
             },
-            "required": ["known_topics", "missing_topics", "confidence"]
+            "required": ["known_topics", "missing_topics", "sub_question_status", "confidence"]
         }
 
         payload = {
             "model": self.model_name,
             "prompt": prompt,
             "stream": False,
-            "format": schema
+            "format": ollama_format(schema),
+            "options": ollama_options(max_tokens=1000),
         }
 
         max_retries = 3
@@ -146,11 +182,7 @@ class GapDiscoveryService:
                     f"Gap Discovery: calling Ollama (attempt {attempt + 1}/{max_retries})"
                 )
                 async with httpx.AsyncClient() as client:
-                    response = await client.post(
-                        f"{self.api_url}/api/generate",
-                        json=payload,
-                        timeout=timeout
-                    )
+                    response = await post_generate(client, f"{self.api_url}/api/generate", payload, timeout, attempt)
                     response.raise_for_status()
 
                     data = response.json()
@@ -269,9 +301,52 @@ class GapDiscoveryService:
             )
             gaps_list.append(gap_obj)
 
+        confidence = float(parsed_response["confidence"])
+        sub_question_status = self._normalize_sub_question_status(
+            sub_questions, parsed_response.get("sub_question_status")
+        )
+        if sub_question_status:
+            points = {"answered": 1.0, "partial": 0.5, "unanswered": 0.0}
+            coverage = sum(points[item["status"]] for item in sub_question_status) / len(sub_question_status)
+        else:
+            coverage = confidence
+
         return {
             "known_topics": [x.strip() for x in parsed_response["known_topics"] if x.strip()],
             "missing_topics": missing_topics_names,
-            "confidence": float(parsed_response["confidence"]),
+            "confidence": confidence,
+            "coverage": coverage,
+            "sub_question_status": sub_question_status,
             "gaps": gaps_list
         }
+
+    @staticmethod
+    def _normalize_sub_question_status(sub_questions: List[str], raw_status: Any) -> List[Dict[str, str]]:
+        """
+        Align the model's per-sub-question grades with the planned sub-questions.
+        Sub-questions the model skipped count as unanswered.
+        """
+        if not sub_questions:
+            return []
+        valid = ("answered", "partial", "unanswered")
+        graded: Dict[str, str] = {}
+        if isinstance(raw_status, list):
+            for item in raw_status:
+                if not isinstance(item, dict):
+                    continue
+                text = str(item.get("sub_question", "")).strip().lower()
+                status = str(item.get("status", "")).strip().lower()
+                if text and status in valid:
+                    graded[text] = status
+        result = []
+        for idx, question in enumerate(sub_questions):
+            status = graded.get(question.lower())
+            if status is None and isinstance(raw_status, list) and idx < len(raw_status):
+                # Fall back to positional matching when the model paraphrased the sub-question
+                item = raw_status[idx]
+                if isinstance(item, dict):
+                    candidate = str(item.get("status", "")).strip().lower()
+                    if candidate in valid:
+                        status = candidate
+            result.append({"sub_question": question, "status": status or "unanswered"})
+        return result

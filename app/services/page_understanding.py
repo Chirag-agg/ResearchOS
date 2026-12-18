@@ -5,6 +5,8 @@ import httpx
 from typing import List, Dict, Any, Tuple
 
 from app.models.llm_metrics import LLMCallMetrics
+from app.services.ollama_utils import ollama_format, ollama_options, post_generate
+from app.utils.text_ranking import top_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -46,11 +48,17 @@ class PageUnderstandingService:
 
         return chunks
 
-    async def analyze_page(self, page_content: str) -> Dict[str, Any]:
+    async def analyze_page(self, page_content: str, focus: str = None, max_chunks: int = 2) -> Dict[str, Any]:
         """
-        Analyzes page content. If content exceeds chunk bounds, chunks it,
-        analyzes each chunk, and runs an aggregation step.
+        Analyzes page content. With a focus (the research question), only the chunks most
+        relevant to it are analyzed, in a single LLM call; long papers would otherwise cost
+        one call per chunk. Without a focus, every chunk is analyzed and then aggregated.
         """
+        if focus is not None and page_content.strip():
+            chunks = list(enumerate(self.chunk_text(page_content)))
+            excerpt = "\n\n[...]\n\n".join(text for _, text in top_chunks(chunks, focus, max_chunks))
+            return await self._analyze_chunk(excerpt, chunk_index=0)
+
         if not page_content.strip():
             return {
                 "summary": "Empty page content.",
@@ -142,14 +150,17 @@ class PageUnderstandingService:
                 "summary": { "type": "string" },
                 "key_points": {
                     "type": "array",
+                    "maxItems": 8,
                     "items": { "type": "string" }
                 },
                 "main_topics": {
                     "type": "array",
+                    "maxItems": 6,
                     "items": { "type": "string" }
                 },
                 "entities": {
                     "type": "array",
+                    "maxItems": 15,
                     "items": { "type": "string" }
                 },
                 "importance_score": { "type": "number" }
@@ -161,7 +172,8 @@ class PageUnderstandingService:
             "model": self.model_name,
             "prompt": prompt,
             "stream": False,
-            "format": schema
+            "format": ollama_format(schema),
+            "options": ollama_options(max_tokens=700),
         }
 
         max_retries = 3
@@ -174,11 +186,7 @@ class PageUnderstandingService:
                     f"Page understanding ({stage_name}): calling Ollama (attempt {attempt + 1}/{max_retries})"
                 )
                 async with httpx.AsyncClient() as client:
-                    response = await client.post(
-                        f"{self.api_url}/api/generate",
-                        json=payload,
-                        timeout=timeout
-                    )
+                    response = await post_generate(client, f"{self.api_url}/api/generate", payload, timeout, attempt)
                     response.raise_for_status()
                     
                     data = response.json()

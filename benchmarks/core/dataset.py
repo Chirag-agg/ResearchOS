@@ -21,7 +21,7 @@ class BenchmarkBackground(BaseModel):
 
 class GroundTruthFinding(BaseModel):
     finding: str
-    evidence: str
+    evidence: str = ""  # optional verbatim quote supporting the finding
     source: str
     importance: int  # 1 to 5
     novelty: int     # 1 to 5

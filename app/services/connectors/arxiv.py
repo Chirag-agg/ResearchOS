@@ -1,18 +1,42 @@
 import logging
+import re
 import httpx
 from typing import List
 import xml.etree.ElementTree as ET
 
-from app.services.connectors.base import BaseConnector
+from app.services.connectors.base import ThrottledConnector
 from app.models.search import SearchCandidate
 
 logger = logging.getLogger(__name__)
 
-class ArxivConnector(BaseConnector):
+_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "in", "is", "it", "of",
+    "on", "or", "the", "to", "what", "when", "which", "why", "with", "does", "do", "vs", "versus",
+}
+
+
+def build_search_query(query: str, max_terms: int = 5) -> str:
+    """
+    arXiv treats "all:a b c" loosely, so require every key term instead:
+    all:a AND all:b AND all:c. Hyphenated terms are quoted as phrases.
+    """
+    terms = []
+    for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9\-]*", query):
+        if token.lower() in _STOPWORDS or token.lower() in terms:
+            continue
+        terms.append(token.lower())
+    if not terms:
+        return f"all:{query}"
+    return " AND ".join(f'all:"{t}"' if "-" in t else f"all:{t}" for t in terms[:max_terms])
+
+class ArxivConnector(ThrottledConnector):
     """
     Searches the ArXiv API for scientific papers.
     Uses the export.arxiv.org/api/query endpoint.
     """
+
+    # arXiv API terms ask for one request every three seconds
+    min_interval = 3.0
     
     @property
     def name(self) -> str:
@@ -26,12 +50,14 @@ class ArxivConnector(BaseConnector):
         if not query.strip():
             return []
 
-        url = "http://export.arxiv.org/api/query"
+        url = "https://export.arxiv.org/api/query"
         # We can enforce a maximum limit for arXiv since it's XML and slow
         max_limit = min(limit, 50)
         
+        strict_query = build_search_query(query)
+        loose_query = f"all:{query}"
         params = {
-            "search_query": f"all:{query}",
+            "search_query": strict_query,
             "start": 0,
             "max_results": max_limit,
             "sortBy": "relevance",
@@ -44,6 +70,7 @@ class ArxivConnector(BaseConnector):
         for attempt in range(max_retries):
             try:
                 async with httpx.AsyncClient() as client:
+                    await self._throttle()
                     response = await client.get(url, params=params, timeout=http_timeout)
                     response.raise_for_status()
                     
@@ -72,7 +99,8 @@ class ArxivConnector(BaseConnector):
                         
                         metadata = {
                             "authors": authors,
-                            "published": published
+                            "published": published,
+                            "year": (published or "")[:4] or None
                         }
                         
                         candidate = SearchCandidate(
@@ -84,10 +112,14 @@ class ArxivConnector(BaseConnector):
                             generated_query=query,
                             scores={"retrieval": 1.0}, # arXiv doesn't provide a score we can easily parse
                             final_score=1.0,
-                            metadata=metadata
+                            source_metadata=metadata
                         )
                         candidates.append(candidate)
-                        
+
+                    # Requiring every term can be too strict for long queries; fall back to a loose match
+                    if not candidates and params["search_query"] != loose_query:
+                        params["search_query"] = loose_query
+                        continue
                     return candidates
 
             except httpx.RequestError as e:

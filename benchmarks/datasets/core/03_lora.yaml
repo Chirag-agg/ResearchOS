@@ -1,0 +1,30 @@
+dataset_id: core/03_lora
+question: "What is LoRA (low-rank adaptation) and why does it make fine-tuning large language models cheaper?"
+metadata:
+  difficulty: "medium"
+  expected_rounds: 1
+  expected_runtime: 600
+  expected_findings: 4
+  domain: "AI"
+background:
+  required_findings:
+    - "Pretrained weights are frozen"
+    - "Trainable low-rank decomposition matrices"
+    - "Far fewer trainable parameters"
+    - "Lower GPU memory requirement"
+  stretch_findings:
+    - "No additional inference latency after merging weights"
+    - "QLoRA quantization"
+ground_truth:
+  - finding: "LoRA freezes the pretrained model weights and injects trainable low-rank matrices into transformer layers."
+    source: "arxiv.org"
+    importance: 5
+    novelty: 2
+  - finding: "The weight update is represented as the product of two low-rank matrices B and A."
+    source: "arxiv.org"
+    importance: 4
+    novelty: 2
+  - finding: "The low-rank matrices can be merged into the original weights so inference latency does not increase."
+    source: "arxiv.org"
+    importance: 3
+    novelty: 3

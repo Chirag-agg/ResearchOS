@@ -53,3 +53,20 @@ class SessionRepository:
         await self.session.commit()
         await self.session.refresh(db_session)
         return db_session
+
+    async def fail_interrupted_sessions(self) -> int:
+        """
+        Marks sessions left RUNNING by a previous server process as FAILED.
+        Background research runs inside the server process, so none can survive a restart.
+        Returns the number of sessions updated.
+        """
+        statement = select(ResearchSession).where(ResearchSession.status == SessionStatus.RUNNING)
+        result = await self.session.execute(statement)
+        interrupted = list(result.scalars().all())
+        for db_session in interrupted:
+            db_session.status = SessionStatus.FAILED
+            db_session.updated_at = get_utc_now()
+            self.session.add(db_session)
+        if interrupted:
+            await self.session.commit()
+        return len(interrupted)

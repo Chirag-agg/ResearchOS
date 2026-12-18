@@ -1,5 +1,6 @@
 import asyncio
 import argparse
+import json
 import sys
 import uuid
 import logging
@@ -13,61 +14,75 @@ from benchmarks.core.dataset import load_dataset
 from benchmarks.core.collector import BenchmarkCollector
 from benchmarks.core.runner import BenchmarkRunner
 from benchmarks.core.reporter import BenchmarkReporter
-from benchmarks.evaluators import FindingRecallEvaluator, ProcessRetentionEvaluator
-from benchmarks.evaluators.query_diversity import QueryDiversityEvaluator
-from benchmarks.evaluators.result_diversity import ResultDiversityEvaluator
-from benchmarks.evaluators.deduplication_savings import DeduplicationSavingsEvaluator
-from benchmarks.evaluators.connector_performance import ConnectorPerformanceEvaluator
+from benchmarks.evaluators import default_evaluators
 
-async def main():
-    parser = argparse.ArgumentParser(description="Run a ResearchOS benchmark.")
-    parser.add_argument("--dataset", required=True, help="Path to the YAML dataset file.")
-    parser.add_argument("--output", default="benchmarks/results", help="Directory to store benchmark outputs.")
-    
-    args = parser.parse_args()
-    
-    dataset_path = Path(args.dataset)
-    if not dataset_path.exists():
-        print(f"Dataset not found: {args.dataset}")
-        sys.exit(1)
-        
+
+async def run_one(dataset_path: Path, output_dir: Path, suite_id: str) -> dict:
     dataset = load_dataset(dataset_path)
-    
     run_id = f"run_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-    output_dir = Path(args.output)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    
-    print(f"Starting Benchmark Run: {run_id}")
-    print(f"Dataset: {dataset.dataset_id} | Domain: {dataset.metadata.domain}")
-    
+
+    print(f"\n=== {dataset.dataset_id} ({run_id}) ===")
+    print(f"Question: {dataset.question}")
+
     collector = BenchmarkCollector(run_id, output_dir)
-    runner = BenchmarkRunner(run_id, collector)
-    
-    await runner.run(dataset)
-    
+    await BenchmarkRunner(run_id, collector).run(dataset)
     collector.archive()
-    
-    print("Running evaluators...")
-    evaluators = [
-        FindingRecallEvaluator(),
-        ProcessRetentionEvaluator(),
-        QueryDiversityEvaluator(),
-        ResultDiversityEvaluator(),
-        DeduplicationSavingsEvaluator(),
-        ConnectorPerformanceEvaluator()
-    ]
-    
+
     reporter = BenchmarkReporter(run_id, output_dir)
     artifacts = collector.get_all()
-    
-    for evaluator in evaluators:
-        print(f" - Evaluating {evaluator.name}...")
+    scores = {}
+    for evaluator in default_evaluators():
         result = await evaluator.evaluate(artifacts, dataset)
         reporter.add_result(evaluator.name, result)
-        
+        scores[evaluator.name] = result.score
     reporter.generate(dataset)
-    print(f"Benchmark run {run_id} completed successfully.")
-    print(f"Report available at {output_dir / run_id / 'benchmark_report.md'}")
+
+    print("  " + "  ".join(f"{name}={score:.2f}" for name, score in scores.items()))
+    return {"dataset_id": dataset.dataset_id, "run_id": run_id, "suite_id": suite_id, "scores": scores}
+
+
+async def main():
+    parser = argparse.ArgumentParser(description="Run ResearchOS benchmarks.")
+    parser.add_argument(
+        "--dataset", required=True,
+        help="A YAML dataset file, or a directory of them (e.g. benchmarks/datasets/core).",
+    )
+    parser.add_argument("--output", default="benchmarks/results", help="Directory to store benchmark outputs.")
+    args = parser.parse_args()
+
+    dataset_path = Path(args.dataset)
+    if dataset_path.is_dir():
+        dataset_files = sorted(dataset_path.glob("*.yaml"))
+    elif dataset_path.exists():
+        dataset_files = [dataset_path]
+    else:
+        print(f"Dataset not found: {args.dataset}")
+        sys.exit(1)
+    if not dataset_files:
+        print(f"No .yaml datasets in {args.dataset}")
+        sys.exit(1)
+
+    output_dir = Path(args.output)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    suite_id = f"suite_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
+    results = []
+    for path in dataset_files:
+        results.append(await run_one(path, output_dir, suite_id))
+
+    # Mean score per evaluator across all questions
+    names = list(results[0]["scores"].keys())
+    means = {n: sum(r["scores"][n] for r in results) / len(results) for n in names}
+
+    print(f"\n=== Summary: {len(results)} question(s) ===")
+    width = max(len(n) for n in names)
+    for n in names:
+        print(f"  {n.ljust(width)}  {means[n]:.3f}")
+
+    summary_path = output_dir / f"{suite_id}_summary.json"
+    summary_path.write_text(json.dumps({"suite_id": suite_id, "mean_scores": means, "runs": results}, indent=2))
+    print(f"\nSummary written to {summary_path}")
+
 
 if __name__ == "__main__":
     asyncio.run(main())

@@ -4,7 +4,7 @@ from app.models.document import (
 )
 from app.models.observation import Observation, ObservationKind, ObservationPolarity, ObservationState
 from app.models.evidence import Evidence
-from app.models.claim import Claim, ClaimCandidate, ClaimRead, ClaimExtractRequest, ClaimsResponse
+from app.models.claim import Claim, ClaimCandidate, ClaimRead, ClaimExtractRequest, ClaimsResponse, ExtractedClaim, TripleClaimCandidate
 from app.models.entity import Entity
 from app.models.finding import Finding
 from app.models.insight import Insight, InsightType
@@ -14,9 +14,9 @@ from app.models.event import EventRead
 __all__ = [
     "ProvenanceMixin",
     "ParsedDocument", "DocumentArtifact", "EntityMention", "CitationEdge", "DocumentTable", "DocumentFigure", "DocumentEquation", "Reference", "DocumentSummary",
-    "Observation", "ObservationType",
+    "Observation", "ObservationKind", "ObservationPolarity", "ObservationState",
     "Evidence",
-    "Claim", "ClaimCandidate", "ClaimRead", "ClaimExtractRequest", "ClaimsResponse",
+    "Claim", "ClaimCandidate", "ClaimRead", "ClaimExtractRequest", "ClaimsResponse", "ExtractedClaim", "TripleClaimCandidate",
     "Entity",
     "Finding",
     "Insight", "InsightType",

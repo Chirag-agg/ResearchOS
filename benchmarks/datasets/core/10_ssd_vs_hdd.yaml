@@ -1,0 +1,31 @@
+dataset_id: core/10_ssd_vs_hdd
+question: "How do solid-state drives store data differently from hard disk drives, and how does that affect performance and lifespan?"
+metadata:
+  difficulty: "easy"
+  expected_rounds: 1
+  expected_runtime: 600
+  expected_findings: 5
+  domain: "Computing"
+background:
+  required_findings:
+    - "SSDs use NAND flash memory"
+    - "HDDs use spinning magnetic platters"
+    - "SSDs have much lower latency"
+    - "Flash cells wear out after limited write cycles"
+    - "Wear leveling"
+  stretch_findings:
+    - "TRIM command"
+    - "SLC MLC TLC QLC cells"
+ground_truth:
+  - finding: "SSDs store data in NAND flash memory cells with no moving parts, while HDDs use spinning magnetic platters and a moving read/write head."
+    source: "general"
+    importance: 5
+    novelty: 1
+  - finding: "SSDs have much faster random access because there is no mechanical seek time."
+    source: "general"
+    importance: 4
+    novelty: 1
+  - finding: "Flash memory cells endure a limited number of program/erase cycles, so controllers use wear leveling."
+    source: "general"
+    importance: 4
+    novelty: 2

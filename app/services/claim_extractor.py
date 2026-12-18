@@ -6,6 +6,8 @@ import httpx
 from typing import List, Tuple
 from app.models.claim import ClaimCandidate
 from app.models.llm_metrics import LLMCallMetrics
+from app.services.ollama_utils import ollama_format, ollama_options, post_generate
+from app.utils.text_ranking import best_matching_passage, is_grounded, top_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +26,10 @@ class ClaimExtractor:
         self.api_url = api_url.rstrip("/")
         self.model_name = model_name
         self.last_llm_metrics: List[LLMCallMetrics] = []
+        # Claims rejected because their evidence was not found in the source text
+        self.ungrounded_dropped = 0
+        # Claims whose paraphrased evidence was replaced by the matching source sentence
+        self.evidence_regrounded = 0
 
     def chunk_text(self, text: str, max_chunk_size: int = 4000, overlap: int = 300) -> List[Tuple[int, str]]:
         """
@@ -58,10 +64,17 @@ class ClaimExtractor:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     async def extract_claims(
-        self, page_content: str, source_url: str, research_question: str = None
+        self,
+        page_content: str,
+        source_url: str,
+        research_question: str = None,
+        max_chunks: int = 8,
+        focus: str = None,
     ) -> List[Tuple[ClaimCandidate, int, str]]:
         """
         Chunk text and extract factual claims from each chunk using Ollama.
+        Only the max_chunks chunks most relevant to `focus` (default: the research question)
+        are processed, and claims whose evidence does not appear in the chunk are dropped.
         Returns a list of tuples containing:
           - ClaimCandidate: validated claim text, snippet, confidence
           - chunk_index: index of the source chunk
@@ -71,16 +84,36 @@ class ClaimExtractor:
             logger.warning(f"Empty page content received for URL: {source_url}. Skipping extraction.")
             return []
 
-        chunks = self.chunk_text(page_content)
+        chunks = top_chunks(self.chunk_text(page_content), focus or research_question or "", max_chunks)
         all_candidates: List[Tuple[ClaimCandidate, int, str]] = []
+        failures: List[str] = []
 
         for chunk_index, chunk_text in chunks:
             chunk_hash = self.compute_hash(chunk_text)
-            
-            # Extract claims from this chunk
-            candidates = await self._extract_chunk_claims(chunk_text, chunk_index, source_url, research_question)
+
+            # Extract claims from this chunk; one bad chunk should not discard the whole page
+            try:
+                candidates = await self._extract_chunk_claims(chunk_text, chunk_index, source_url, research_question)
+            except ClaimExtractorError as e:
+                logger.warning(f"Skipping chunk {chunk_index} of {source_url}: {e}")
+                failures.append(str(e))
+                continue
             for candidate in candidates:
+                # Small models often paraphrase the "verbatim" quote, sometimes changing details.
+                # Swap a near-miss quote for the real source sentence so validation judges the
+                # claim against what the source actually says; drop quotes with no close match.
+                if not is_grounded(candidate.evidence_snippet, chunk_text):
+                    passage, overlap = best_matching_passage(candidate.evidence_snippet, chunk_text)
+                    if overlap < 0.6:
+                        self.ungrounded_dropped += 1
+                        logger.info(f"Dropping claim with evidence not found in source: {candidate.evidence_snippet[:80]!r}")
+                        continue
+                    self.evidence_regrounded += 1
+                    candidate.evidence_snippet = passage
                 all_candidates.append((candidate, chunk_index, chunk_hash))
+
+        if chunks and len(failures) == len(chunks):
+            raise ClaimExtractorError(f"Claim extraction failed for every chunk of {source_url}: {failures[-1]}")
 
         return all_candidates
 
@@ -89,67 +122,42 @@ class ClaimExtractor:
         Execute Ollama request for a single chunk of text with retries.
         """
         if research_question:
-            prompt = (
-                f"You are an expert information extraction assistant. Research Question: {research_question}\n\n"
-                "Your task is to extract ONLY factual claims from the provided text that help answer the research question above.\n\n"
-                "Rules:\n"
-                "- Prefer novel, recent, technical findings.\n"
-                "- Ignore generic background information everyone already knows.\n"
-                "- Ignore historical facts that don't represent recent advancements.\n"
-                "- Focus on specific results, benchmarks, methods, and discoveries.\n"
-                "- For each claim, you must extract:\n"
-                "  1. \"claim_text\": A clear, concise statement of the factual claim.\n"
-                "  2. \"evidence_snippet\": The exact sentence or substring from the text that supports this claim. This MUST be copied verbatim from the text.\n"
-                "  3. \"confidence_score\": A float value between 0.0 and 1.0 representing your confidence in this claim extraction.\n\n"
-                "Rules:\n"
-                "- Extract factual claims only.\n"
-                "- Do NOT summarize the text.\n"
-                "- Do NOT include opinions, interpretations, or speculations.\n"
-                "- Do NOT infer facts not explicitly present in the text.\n"
-                "- The evidence snippet MUST be an exact verbatim substring from the source text.\n\n"
-                "Respond ONLY with a JSON object containing a list of claims under the key \"claims\". "
-                "Do NOT include markdown formatting, backticks, or any conversational text.\n\n"
-                "Example output format:\n"
-                "{\n"
-                "  \"claims\": [\n"
-                "    {\n"
-                "      \"claim_text\": \"Vector databases store embeddings for fast similarity search.\",\n"
-                "      \"evidence_snippet\": \"Vector databases are designed to store and query high-dimensional vector embeddings, enabling fast similarity search.\",\n"
-                "      \"confidence_score\": 0.95\n"
-                "    }\n"
-                "  ]\n"
-                "}\n\n"
-                f"Source Text:\n{chunk_text}\n\n"
-                "JSON Output:\n"
+            focus = (
+                f"Research Question: {research_question}\n\n"
+                "Extract ONLY factual claims from the text that help answer the research question above. "
+                "Skip claims that are unrelated to the question.\n\n"
             )
         else:
-            prompt = (
-                "You are an expert information extraction assistant. Your task is to extract factual claims from the provided text.\n\n"
-                "For each claim, you must extract:\n"
-                "1. \"claim_text\": A clear, concise statement of the factual claim.\n"
-                "2. \"evidence_snippet\": The exact sentence or substring from the text that supports this claim. This MUST be copied verbatim from the text.\n"
-                "3. \"confidence_score\": A float value between 0.0 and 1.0 representing your confidence in this claim extraction.\n\n"
-                "Rules:\n"
-                "- Extract factual claims only.\n"
-                "- Do NOT summarize the text.\n"
-                "- Do NOT include opinions, interpretations, or speculations.\n"
-                "- Do NOT infer facts not explicitly present in the text.\n"
-                "- The evidence snippet MUST be an exact verbatim substring from the source text.\n\n"
-                "Respond ONLY with a JSON object containing a list of claims under the key \"claims\". "
-                "Do NOT include markdown formatting, backticks, or any conversational text.\n\n"
-                "Example output format:\n"
-                "{\n"
-                "  \"claims\": [\n"
-                "    {\n"
-                "      \"claim_text\": \"Vector databases store embeddings for fast similarity search.\",\n"
-                "      \"evidence_snippet\": \"Vector databases are designed to store and query high-dimensional vector embeddings, enabling fast similarity search.\",\n"
-                "      \"confidence_score\": 0.95\n"
-                "    }\n"
-                "  ]\n"
-                "}\n\n"
-                f"Source Text:\n{chunk_text}\n\n"
-                "JSON Output:\n"
-            )
+            focus = "Extract the factual claims stated in the text.\n\n"
+
+        prompt = (
+            "You are an expert information extraction assistant.\n"
+            f"{focus}"
+            "For each claim, provide:\n"
+            "1. \"claim_text\": A clear, self-contained statement of the claim. Name the subject explicitly "
+            "(write \"GPT-4 scores 86.4% on MMLU\", not \"It scores 86.4%\").\n"
+            "2. \"evidence_snippet\": The exact sentence from the text that supports the claim, copied verbatim.\n"
+            "3. \"confidence_score\": A number between 0.0 and 1.0 for how directly the snippet states the claim.\n\n"
+            "Rules:\n"
+            "- Prefer specific claims: numbers, results, methods, definitions, comparisons, dates.\n"
+            "- Do NOT include opinions, marketing language, or speculation.\n"
+            "- Do NOT infer facts that are not explicitly present in the text.\n"
+            "- Ignore navigation menus, cookie notices, and other page boilerplate.\n"
+            "- Keep each claim under 30 words.\n"
+            "- Return at most 8 claims, the most important first. Return an empty list if the text contains no relevant claims.\n\n"
+            "Respond ONLY with a JSON object of the form:\n"
+            "{\n"
+            "  \"claims\": [\n"
+            "    {\n"
+            "      \"claim_text\": \"Vector databases store embeddings for fast similarity search.\",\n"
+            "      \"evidence_snippet\": \"Vector databases are designed to store and query high-dimensional vector embeddings, enabling fast similarity search.\",\n"
+            "      \"confidence_score\": 0.95\n"
+            "    }\n"
+            "  ]\n"
+            "}\n\n"
+            f"Source Text:\n{chunk_text}\n\n"
+            "JSON Output:\n"
+        )
 
         # Enforce structured JSON schema to guarantee key existence
         schema = {
@@ -157,6 +165,7 @@ class ClaimExtractor:
             "properties": {
                 "claims": {
                     "type": "array",
+                    "maxItems": 8,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -175,7 +184,8 @@ class ClaimExtractor:
             "model": self.model_name,
             "prompt": prompt,
             "stream": False,
-            "format": schema
+            "format": ollama_format(schema),
+            "options": ollama_options(max_tokens=1400),
         }
 
         max_retries = 3
@@ -188,11 +198,7 @@ class ClaimExtractor:
                     f"Extracting claims from chunk {chunk_index} of {source_url} (attempt {attempt + 1}/{max_retries})"
                 )
                 async with httpx.AsyncClient() as client:
-                    response = await client.post(
-                        f"{self.api_url}/api/generate",
-                        json=payload,
-                        timeout=timeout
-                    )
+                    response = await post_generate(client, f"{self.api_url}/api/generate", payload, timeout, attempt)
                     response.raise_for_status()
                     
                     data = response.json()

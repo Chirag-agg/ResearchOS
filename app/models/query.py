@@ -28,7 +28,7 @@ class GeneratedQuery(SQLModel, table=True):
     )
 
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List
 from enum import Enum
 
@@ -52,4 +52,23 @@ class ResearchIntentPlan(BaseModel):
     timeframe: str = Field(default="unknown", description="Relevant timeframe for the research")
     intents: List[QueryIntent] = Field(default_factory=list, description="Targeted search intents")
     queries: List[str] = Field(default_factory=list, description="Generated search queries covering the intents")
+    sub_questions: List[str] = Field(default_factory=list, description="Specific sub-questions a complete answer must cover")
     confidence: float = Field(default=1.0, ge=0.0, le=1.0, description="Planner confidence in its understanding of the question")
+
+    @field_validator("intents", mode="before")
+    @classmethod
+    def _drop_unknown_intents(cls, value):
+        # Small models occasionally invent intent labels; ignore those instead of failing the plan.
+        if not isinstance(value, list):
+            return []
+        valid = {intent.value for intent in QueryIntent}
+        normalized = [v.strip().lower() for v in value if isinstance(v, str)]
+        return [v for v in normalized if v in valid]
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _clamp_confidence(cls, value):
+        try:
+            return min(max(float(value), 0.0), 1.0)
+        except (TypeError, ValueError):
+            return 1.0

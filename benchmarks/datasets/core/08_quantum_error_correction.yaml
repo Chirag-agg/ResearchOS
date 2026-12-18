@@ -1,0 +1,31 @@
+dataset_id: core/08_quantum_error_correction
+question: "What is quantum error correction, why is it necessary, and how does the surface code work?"
+metadata:
+  difficulty: "hard"
+  expected_rounds: 2
+  expected_runtime: 900
+  expected_findings: 5
+  domain: "Physics"
+background:
+  required_findings:
+    - "Qubits suffer decoherence and noise"
+    - "Logical qubit encoded in many physical qubits"
+    - "Surface code two-dimensional lattice"
+    - "Syndrome measurement with ancilla qubits"
+    - "Error threshold"
+  stretch_findings:
+    - "No-cloning theorem prevents simple copying"
+    - "Code distance"
+ground_truth:
+  - finding: "Quantum error correction encodes one logical qubit in many physical qubits to protect it from noise."
+    source: "general"
+    importance: 5
+    novelty: 2
+  - finding: "Errors are detected by measuring stabilizers with ancilla qubits without measuring the encoded state."
+    source: "general"
+    importance: 4
+    novelty: 3
+  - finding: "Below a threshold physical error rate, increasing the code distance reduces the logical error rate."
+    source: "general"
+    importance: 4
+    novelty: 3

@@ -1,0 +1,30 @@
+dataset_id: core/04_bm25
+question: "How does the BM25 ranking function score documents for a search query?"
+metadata:
+  difficulty: "medium"
+  expected_rounds: 1
+  expected_runtime: 600
+  expected_findings: 4
+  domain: "Information Retrieval"
+background:
+  required_findings:
+    - "Term frequency"
+    - "Inverse document frequency"
+    - "Document length normalization"
+    - "Parameters k1 and b"
+  stretch_findings:
+    - "Term frequency saturation"
+    - "Probabilistic relevance framework"
+ground_truth:
+  - finding: "BM25 scores a document by summing, over query terms, the inverse document frequency weighted by a saturating term frequency."
+    source: "general"
+    importance: 5
+    novelty: 2
+  - finding: "The parameter k1 controls term frequency saturation and b controls document length normalization."
+    source: "general"
+    importance: 4
+    novelty: 2
+  - finding: "Longer documents are penalized relative to the average document length."
+    source: "general"
+    importance: 3
+    novelty: 2

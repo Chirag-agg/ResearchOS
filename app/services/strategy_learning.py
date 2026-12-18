@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from app.models.strategy import ResearchStrategyMemory
 from app.models.event import EventType
 from app.models.llm_metrics import LLMCallMetrics
+from app.services.ollama_utils import ollama_format, ollama_options, post_generate
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,8 @@ class StrategyLearningEngine:
             "model": self.model_name,
             "prompt": prompt,
             "stream": False,
-            "format": schema
+            "format": ollama_format(schema),
+            "options": ollama_options(max_tokens=600),
         }
 
         max_retries = 3
@@ -71,11 +73,7 @@ class StrategyLearningEngine:
         for attempt in range(max_retries):
             try:
                 async with httpx.AsyncClient() as client:
-                    response = await client.post(
-                        f"{self.api_url}/api/generate",
-                        json=payload,
-                        timeout=timeout
-                    )
+                    response = await post_generate(client, f"{self.api_url}/api/generate", payload, timeout, attempt)
                     response.raise_for_status()
 
                     data = response.json()

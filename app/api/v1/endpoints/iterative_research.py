@@ -1,80 +1,30 @@
 import asyncio
+import json
 import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.db import async_session_maker
+from app.models.answer import ResearchAnswerRead
 from app.models.coordinator import (
     IterativeResearchRequest,
     IterativeResearchRunResult,
     IterativeResearchLaunchResponse,
 )
-from app.repositories.claim import ClaimRepository
-from app.repositories.fetched_page import FetchedPageRepository
-from app.repositories.followup import FollowupQueryRepository
-from app.repositories.gap import GapRepository
-from app.repositories.knowledge import KnowledgeRepository
-from app.repositories.page_knowledge import PageKnowledgeRepository
-from app.repositories.query import QueryRepository
-from app.repositories.search_result import SearchResultRepository
+from app.repositories.answer import AnswerRepository
 from app.repositories.session import SessionRepository
-from app.repositories.strategy import StrategyRepository
-from app.repositories.validation import ValidationRepository
-from app.services.gap_discovery import GapDiscoveryService
-from app.services.knowledge_builder import KnowledgeBuilderService
-from app.services.llm import LLMService
-from app.services.page_understanding import PageUnderstandingService
-from app.services.research_planner import ResearchPlannerV2
-from app.services.retrieval_pipeline import RetrievalPipeline
-from app.services.connectors.searxng import SearXNGConnector
-from app.services.scraper import ScraperService
-from app.services.strategy_learning import StrategyLearningEngine
-from app.services.claim_extractor import ClaimExtractor
-from app.services.claim_validator import ClaimValidator
 from app.services.iterative_coordinator import IterativeResearchCoordinator, IterativeCoordinatorError
-from app.api.deps import get_event_bus, get_iterative_research_coordinator, get_session_repository
+from app.services.research_factory import build_iterative_coordinator, build_scraper
+from app.api.deps import get_db, get_event_bus, get_iterative_research_coordinator, get_session_repository
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-
-def _build_service_kwargs() -> dict:
-    scraper = ScraperService(
-        timeout_ms=settings.PLAYWRIGHT_TIMEOUT_MS,
-        html_storage_dir=settings.HTML_STORAGE_DIR,
-    )
-    retrieval_pipeline = RetrievalPipeline(
-        connectors=[SearXNGConnector(api_url=settings.SEARXNG_URL)],
-        scraper=scraper
-    )
-    return {
-        "llm_service": LLMService(api_url=settings.OLLAMA_API_URL, model_name=settings.LLM_MODEL),
-        "retrieval_pipeline": retrieval_pipeline,
-        "page_understanding_service": PageUnderstandingService(
-            api_url=settings.OLLAMA_API_URL,
-            model_name=settings.LLM_MODEL,
-        ),
-        "knowledge_builder_service": KnowledgeBuilderService(
-            api_url=settings.OLLAMA_API_URL,
-            model_name=settings.LLM_MODEL,
-        ),
-        "gap_discovery_service": GapDiscoveryService(
-            api_url=settings.OLLAMA_API_URL,
-            model_name=settings.LLM_MODEL,
-        ),
-        "research_planner_service": ResearchPlannerV2(
-            api_url=settings.OLLAMA_API_URL,
-            model_name=settings.LLM_MODEL,
-        ),
-        "strategy_service": StrategyLearningEngine(
-            api_url=settings.OLLAMA_API_URL,
-            model_name=settings.LLM_MODEL,
-        ),
-        "claim_extractor": ClaimExtractor(api_url=settings.OLLAMA_API_URL, model_name=settings.LLM_MODEL),
-        "claim_validator": ClaimValidator(api_url=settings.OLLAMA_API_URL, model_name=settings.LLM_MODEL),
-    }
+# asyncio only keeps weak references to tasks; hold them so a running research
+# session cannot be garbage-collected mid-flight.
+_background_tasks: set = set()
 
 
 async def _run_iterative_research_background(
@@ -85,23 +35,14 @@ async def _run_iterative_research_background(
     event_bus,
     telemetry,
 ) -> None:
+    scraper = build_scraper()
     try:
         async with async_session_maker() as session:
-            coordinator = IterativeResearchCoordinator(
-                **_build_service_kwargs(),
+            coordinator = build_iterative_coordinator(
+                db_session=session,
                 event_bus=event_bus,
-                session_repo=SessionRepository(session),
-                query_repo=QueryRepository(session),
-                search_result_repo=SearchResultRepository(session),
-                fetched_page_repo=FetchedPageRepository(session),
-                page_knowledge_repo=PageKnowledgeRepository(session),
-                knowledge_repo=KnowledgeRepository(session),
-                gap_repo=GapRepository(session),
-                followup_repo=FollowupQueryRepository(session),
-                strategy_repo=StrategyRepository(session),
-                claim_repo=ClaimRepository(session),
-                validation_repo=ValidationRepository(session),
                 telemetry=telemetry,
+                scraper=scraper,
             )
             await coordinator.run_iterative_research(
                 question=question,
@@ -111,6 +52,12 @@ async def _run_iterative_research_background(
             )
     except Exception as exc:
         logger.error("Background iterative research failed for session %s: %s", session_id, exc, exc_info=True)
+    finally:
+        # Each run starts its own Chromium; shut it down so browsers don't pile up
+        try:
+            await scraper.stop()
+        except Exception as exc:
+            logger.warning("Failed to stop browser for session %s: %s", session_id, exc)
 
 
 @router.post(
@@ -126,7 +73,8 @@ async def run_iterative_research_loop(
     """
     Triggers the multi-round autonomous research pipeline loop.
     Repeatedly searches, fetches pages, updates knowledge, evaluates coverage gaps,
-    and refines subsequent search queries until stop conditions are met.
+    refines subsequent search queries until stop conditions are met, then writes
+    a cited answer.
     """
     try:
         result = await coordinator.run_iterative_research(
@@ -146,6 +94,11 @@ async def run_iterative_research_loop(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"An unexpected error occurred during iterative research: {e}"
         )
+    finally:
+        try:
+            await coordinator.retrieval_pipeline.scraper.stop()
+        except Exception:
+            pass
 
 
 @router.post(
@@ -177,7 +130,7 @@ async def start_iterative_research_loop(
 
         telemetry = TelemetryService(session_maker=async_session_maker)
 
-    asyncio.create_task(
+    task = asyncio.create_task(
         _run_iterative_research_background(
             session_id=session.id,
             question=payload.question,
@@ -187,9 +140,40 @@ async def start_iterative_research_loop(
             telemetry=telemetry,
         )
     )
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
     return IterativeResearchLaunchResponse(
         session_id=session.id,
         question=payload.question,
         status="running",
+    )
+
+
+@router.get(
+    "/research/{session_id}/answer",
+    response_model=ResearchAnswerRead,
+    summary="Get the final cited answer for a research session",
+)
+async def get_research_answer(
+    session_id: UUID,
+    db: AsyncSession = Depends(get_db),
+) -> ResearchAnswerRead:
+    answer = await AnswerRepository(db).get_latest_by_session(session_id)
+    if answer is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No answer has been generated for this session yet.",
+        )
+    return ResearchAnswerRead(
+        id=answer.id,
+        session_id=answer.session_id,
+        question=answer.question,
+        answer_markdown=answer.answer_markdown,
+        citations=json.loads(answer.citations_json or "[]"),
+        sub_questions=json.loads(answer.sub_questions_json or "[]"),
+        coverage=answer.coverage,
+        sources_considered=answer.sources_considered,
+        model_name=answer.model_name,
+        created_at=answer.created_at,
     )

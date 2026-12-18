@@ -1,0 +1,30 @@
+dataset_id: core/02_rag
+question: "How does retrieval-augmented generation (RAG) work, and what problems with large language models does it address?"
+metadata:
+  difficulty: "easy"
+  expected_rounds: 1
+  expected_runtime: 600
+  expected_findings: 4
+  domain: "AI"
+background:
+  required_findings:
+    - "Retriever fetches relevant documents"
+    - "Retrieved documents added to the prompt context"
+    - "Reduces hallucination"
+    - "Access to up-to-date or private knowledge"
+  stretch_findings:
+    - "Dense passage retrieval with embeddings"
+    - "Vector database index"
+ground_truth:
+  - finding: "RAG combines a parametric language model with a non-parametric retrieval index of documents."
+    source: "arxiv.org"
+    importance: 5
+    novelty: 2
+  - finding: "Documents are embedded as vectors and retrieved by similarity search against the query embedding."
+    source: "general"
+    importance: 4
+    novelty: 2
+  - finding: "Knowledge can be updated by changing the document index without retraining the model."
+    source: "general"
+    importance: 3
+    novelty: 2

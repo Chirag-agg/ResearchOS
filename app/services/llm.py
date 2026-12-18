@@ -1,10 +1,12 @@
 import json
 import logging
 import httpx
-from typing import List
+from typing import Any, Dict, List, Optional
 
-from app.models.query import ResearchIntentPlan
+from app.core.config import settings
+from app.models.query import QueryIntent, ResearchIntentPlan
 from app.models.llm_metrics import LLMCallMetrics
+from app.services.ollama_utils import ollama_format, ollama_options, post_generate
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +34,11 @@ class LLMService:
         """
         try:
             async with httpx.AsyncClient() as client:
-                response = await client.get(self.api_url, timeout=5.0)
+                if settings.LLM_BACKEND == "openai":
+                    headers = {"Authorization": f"Bearer {settings.OPENAI_API_KEY}"} if settings.OPENAI_API_KEY else {}
+                    response = await client.get(f"{settings.OPENAI_BASE_URL.rstrip('/')}/models", headers=headers, timeout=5.0)
+                else:
+                    response = await client.get(self.api_url, timeout=5.0)
                 # Ollama normally returns "Ollama is running" with status 200
                 return response.status_code == 200
         except Exception as e:
@@ -50,41 +56,59 @@ class LLMService:
         if adapted_instructions:
             strategy_context = f"Additional Adaptation Instructions:\n{adapted_instructions}\n\n"
 
+        valid_intents = [intent.value for intent in QueryIntent]
         prompt = (
             "You are an expert research query planner. Given the user's research question, perform a structured intent analysis.\n"
-            "Identify the core entities, the appropriate timeframe, and the different search intents.\n"
-            "Valid intents are ONLY: [survey, paper, implementation, benchmark, dataset, comparison, news, blog, open_problem, historical]\n"
-            "Also output your confidence in understanding the query (0.0 to 1.0).\n"
-            "Then, generate a diverse set of search queries covering these intents and containing the core entities where relevant.\n\n"
+            "1. Identify the core entities and the relevant timeframe.\n"
+            f"2. Choose the search intents that fit. Valid intents are ONLY: {valid_intents}\n"
+            "3. Break the question into 3 to 5 specific sub-questions that a complete answer must cover. Each "
+            "sub-question must be one part of answering the question exactly as asked: if the question asks "
+            "for causes, ask about specific causes; do not add sub-questions about effects, history, background "
+            "or the future unless the question asks for them.\n"
+            "4. Write 6 to 10 web search queries: at least one targeted query per sub-question. "
+            "Write them the way an expert would type them into a search engine: short, specific and keyword-rich. "
+            "Every query must name the specific entities from the question (a paper title, product, method, "
+            "event or organization), never just a generic topic word, so it cannot match unrelated pages.\n"
+            "5. Output your confidence in understanding the question (0.0 to 1.0).\n\n"
             "Respond ONLY with a JSON object matching this schema exactly:\n"
             "{\n"
             "  \"entities\": [\"list of core entities\"],\n"
             "  \"timeframe\": \"relevant timeframe (e.g. 2024-2026, or irrelevant)\",\n"
             "  \"intents\": [\"list of specific search intents from the valid list\"],\n"
+            "  \"sub_questions\": [\"list of sub-questions\"],\n"
             "  \"queries\": [\"list of generated search queries\"],\n"
             "  \"confidence\": 0.95\n"
             "}\n\n"
-            "Do NOT include markdown formatting, backticks, or any conversational text.\n\n"
             f"{strategy_context}"
             f"User Question: \"{question}\"\n\n"
             "JSON Output:\n"
         )
 
+        schema = {
+            "type": "object",
+            "properties": {
+                "entities": {"type": "array", "maxItems": 10, "items": {"type": "string"}},
+                "timeframe": {"type": "string"},
+                "intents": {"type": "array", "maxItems": 6, "items": {"type": "string", "enum": valid_intents}},
+                "sub_questions": {"type": "array", "maxItems": 6, "items": {"type": "string"}},
+                "queries": {"type": "array", "maxItems": 10, "items": {"type": "string"}},
+                "confidence": {"type": "number"},
+            },
+            "required": ["entities", "timeframe", "intents", "sub_questions", "queries", "confidence"],
+        }
+
         payload = {
             "model": self.model_name,
             "prompt": prompt,
             "stream": False,
-            "format": "json"
+            "format": ollama_format(schema),
+            "options": ollama_options(max_tokens=800),
         }
 
         try:
             async with httpx.AsyncClient() as client:
                 logger.info(f"Sending prompt to Ollama model '{self.model_name}' at '{self.api_url}'")
-                response = await client.post(
-                    f"{self.api_url}/api/generate",
-                    json=payload,
-                    timeout=30.0
-                )
+                response = await post_generate(client, f"{self.api_url}/api/generate", payload, 120.0, 0)
                 response.raise_for_status()
                 
                 data = response.json()
@@ -116,11 +140,26 @@ class LLMService:
                     if "timeframe" not in plan_data: plan_data["timeframe"] = "unknown"
                     if "intents" not in plan_data: plan_data["intents"] = []
                     if "confidence" not in plan_data: plan_data["confidence"] = 1.0
+                    if "sub_questions" not in plan_data: plan_data["sub_questions"] = []
+
+                    # Drop blank and duplicate queries while preserving order
+                    seen_queries = set()
+                    unique_queries = []
+                    for q in plan_data.get("queries") or []:
+                        if isinstance(q, str) and q.strip() and q.strip().lower() not in seen_queries:
+                            seen_queries.add(q.strip().lower())
+                            unique_queries.append(q.strip())
+                    # The question itself is often the best query; search engines handle natural phrasing well
+                    if question.strip().lower() not in seen_queries:
+                        unique_queries.insert(0, question.strip())
+                    plan_data["queries"] = unique_queries
                         
                     return ResearchIntentPlan(**plan_data)
                 except Exception as e:
                     logger.error(f"Failed to parse research plan JSON: {llm_response}")
-                    raise LLMError(f"Malformed JSON output from Ollama: {e}")
+                    raise LLMError(f"Failed to parse Ollama JSON response: {e}")
+        except LLMError:
+            raise
         except httpx.HTTPStatusError as e:
             logger.error(f"Ollama HTTP error: {e.response.status_code} - {e.response.text}")
             raise LLMError(f"Ollama server returned HTTP error status: {e.response.status_code}")
@@ -131,28 +170,53 @@ class LLMService:
             logger.error(f"Unexpected error in LLMService: {e}")
             raise LLMError(f"Query generation failed: {e}")
 
-    async def generate_response(self, prompt: str, format_json: bool = False) -> str:
+    async def generate_queries(self, question: str) -> List[str]:
+        """
+        Converts a research question into a list of search queries.
+        Thin wrapper over plan_queries for callers that only need the query strings.
+        """
+        plan = await self.plan_queries(question)
+        return list(plan.queries)
+
+    async def generate_response(
+        self,
+        prompt: str,
+        format_json: bool = False,
+        schema: Optional[Dict[str, Any]] = None,
+        stage: str = "generation",
+        timeout: float = 300.0,
+        max_tokens: int = 1200,
+    ) -> str:
         """
         Generates a text or JSON response from local Ollama for any prompt.
+        Passing a JSON schema constrains the output to that structure.
         """
         payload = {
             "model": self.model_name,
             "prompt": prompt,
             "stream": False,
+            "options": ollama_options(max_tokens=max_tokens),
         }
-        if format_json:
+        if schema is not None:
+            payload["format"] = ollama_format(schema)
+        elif format_json:
             payload["format"] = "json"
         try:
             async with httpx.AsyncClient() as client:
-                response = await client.post(
-                    f"{self.api_url}/api/generate",
-                    json=payload,
-                    timeout=60.0
-                )
+                response = await post_generate(client, f"{self.api_url}/api/generate", payload, timeout, 0)
                 response.raise_for_status()
                 data = response.json()
-                return data.get("response", "").strip()
+                llm_response = data.get("response", "").strip()
+                self.last_llm_metrics.append(
+                    LLMCallMetrics.from_ollama_response(
+                        data,
+                        model_name=self.model_name,
+                        stage=stage,
+                        prompt_chars=len(prompt),
+                        response_chars=len(llm_response),
+                    )
+                )
+                return llm_response
         except Exception as e:
             logger.error(f"Ollama call failed: {e}")
             raise LLMError(f"Ollama call failed: {e}")
-

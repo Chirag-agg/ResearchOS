@@ -1,0 +1,15 @@
+# Local SearXNG for ResearchOS. Start with: docker compose up -d
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: researchos-searxng
+    restart: unless-stopped
+    ports:
+      # Bound to localhost only; the search engine is for this machine
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./searxng:/etc/searxng
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8080/
+      # Signs SearXNG's own cookies; override in your shell for anything beyond local use
+      - SEARXNG_SECRET=${SEARXNG_SECRET:-researchos-local-only}

@@ -8,6 +8,10 @@ from sqlmodel import SQLModel
 # Force SQLite test database environment variable before any imports
 TEST_DATABASE_URL = "sqlite+aiosqlite:///./test_research_os.db"
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+# Most tests exercise single-round stops; the minimum-rounds rule has its own test
+os.environ["MIN_RESEARCH_ROUNDS"] = "1"
+# Unit tests must not load real embedding models; test_research_quality covers the logic with a fake
+os.environ["EMBEDDING_MODEL"] = ""
 
 # Import app components after environment variable override
 from app.main import app

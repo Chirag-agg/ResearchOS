@@ -1,13 +1,15 @@
+import asyncio
 import logging
 import httpx
 from typing import List
 
-from app.services.connectors.base import BaseConnector
+from app.core.config import settings
+from app.services.connectors.base import ThrottledConnector
 from app.models.search import SearchCandidate
 
 logger = logging.getLogger(__name__)
 
-class SemanticScholarConnector(BaseConnector):
+class SemanticScholarConnector(ThrottledConnector):
     """
     Searches the Semantic Scholar graph API for scientific papers.
     Uses https://api.semanticscholar.org/graph/v1/paper/search
@@ -40,7 +42,9 @@ class SemanticScholarConnector(BaseConnector):
         for attempt in range(max_retries):
             try:
                 async with httpx.AsyncClient() as client:
-                    response = await client.get(url, params=params, timeout=http_timeout)
+                    await self._throttle()
+                    headers = {"x-api-key": settings.SEMANTIC_SCHOLAR_API_KEY} if settings.SEMANTIC_SCHOLAR_API_KEY else {}
+                    response = await client.get(url, params=params, headers=headers, timeout=http_timeout)
                     response.raise_for_status()
                     
                     data = response.json()
@@ -80,12 +84,20 @@ class SemanticScholarConnector(BaseConnector):
                             generated_query=query,
                             scores={"retrieval": 1.0}, # Semantic scholar returns sorted by relevance but no score
                             final_score=1.0,
-                            metadata=metadata
+                            source_metadata=metadata
                         )
                         candidates.append(candidate)
                         
                     return candidates
 
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code == 429:
+                    # The unauthenticated API shares one rate limit across all users; back off
+                    wait = 2.0 * (attempt + 1)
+                    logger.info(f"Semantic Scholar rate limited; retrying in {wait:.0f}s (attempt {attempt + 1})")
+                    await asyncio.sleep(wait)
+                else:
+                    logger.warning(f"SemanticScholar attempt {attempt + 1} failed: HTTP {e.response.status_code}")
             except httpx.RequestError as e:
                 logger.warning(f"SemanticScholar attempt {attempt + 1} failed: {e}")
             except Exception as e:

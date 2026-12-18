@@ -37,10 +37,13 @@ async def test_llm_service_success():
         service = LLMService(api_url="http://localhost:11434", model_name="llama3")
         queries = await service.generate_queries("Best vector databases")
         
-        assert len(queries) == 3
-        assert queries[0] == "vector database benchmark"
-        assert queries[1] == "qdrant vs weaviate"
-        assert queries[2] == "vector database performance"
+        # The question itself leads, followed by the model's queries
+        assert queries == [
+            "Best vector databases",
+            "vector database benchmark",
+            "qdrant vs weaviate",
+            "vector database performance",
+        ]
         
         mock_post.assert_called_once()
         args, kwargs = mock_post.call_args

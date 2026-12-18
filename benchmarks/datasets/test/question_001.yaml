@@ -1,0 +1,30 @@
+dataset_id: test/question_001
+question: "What are the core components of the transformer architecture introduced in 'Attention Is All You Need'?"
+metadata:
+  difficulty: "easy"
+  expected_rounds: 1
+  expected_runtime: 60
+  expected_findings: 2
+  domain: "AI"
+background:
+  known_facts:
+    - "Transformers are used for NLP tasks."
+    - "They replaced RNNs and LSTMs."
+  common_knowledge:
+    - "BERT and GPT are based on transformers."
+  required_findings:
+    - "Self-attention mechanism"
+    - "Feed-forward neural networks"
+  stretch_findings:
+    - "Positional encoding specifics"
+ground_truth:
+  - finding: "The core components include a self-attention mechanism and feed-forward neural networks."
+    evidence: "The Transformer architecture uses stacked self-attention and point-wise, fully connected layers for both the encoder and decoder."
+    source: "arxiv.org"
+    importance: 5
+    novelty: 2
+  - finding: "It relies entirely on attention mechanisms, dispensing with recurrence and convolutions."
+    evidence: "We propose the Transformer, a model architecture eschewing recurrence and instead relying entirely on an attention mechanism."
+    source: "arxiv.org"
+    importance: 4
+    novelty: 3

@@ -1,5 +1,5 @@
 from typing import List, Dict, Any
-from app.models.claim import ClaimCandidate, ClaimPredicate
+from app.models.claim import TripleClaimCandidate, ClaimPredicate
 from app.models.observation import Observation
 from app.models.evidence import Evidence
 
@@ -38,17 +38,17 @@ class ClaimBuilder:
         {local_context}
         """
 
-    async def build(self, observation: Observation, evidence: List[Evidence], local_context: str) -> List[ClaimCandidate]:
+    async def build(self, observation: Observation, evidence: List[Evidence], local_context: str) -> List[TripleClaimCandidate]:
         """
         Calls the LLM and returns ClaimCandidates.
         (MOCK IMPLEMENTATION FOR NOW)
         """
         # prompt = self._build_prompt(observation, evidence, local_context)
-        # In a real impl, we'd call self.llm_client and parse JSON into ClaimCandidate.
+        # In a real impl, we'd call self.llm_client and parse JSON into TripleClaimCandidate.
         
         # Stub for prototype:
         return [
-            ClaimCandidate(
+            TripleClaimCandidate(
                 subject="Model A",
                 predicate=ClaimPredicate.ACHIEVES.value,
                 object="94.6% accuracy",

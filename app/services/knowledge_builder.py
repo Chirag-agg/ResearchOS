@@ -9,6 +9,8 @@ from uuid import UUID
 from app.models.page_knowledge import PageKnowledge
 from app.models.knowledge import KnowledgeNode, KnowledgeEdge, RelationshipType
 from app.models.llm_metrics import LLMCallMetrics
+from app.core.config import settings
+from app.services.ollama_utils import ollama_format, ollama_options, post_generate
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +32,7 @@ class KnowledgeBuilderService:
         self.last_llm_metrics: List[LLMCallMetrics] = []
 
     async def build_knowledge_graph(
-        self, session_id: UUID, page_knowledges: List[PageKnowledge], validated_claims: List[Any] = None
+        self, session_id: UUID, page_knowledges: List[PageKnowledge], validated_claims: List[Any] = None, max_claims: int = 60
     ) -> Tuple[List[KnowledgeNode], List[KnowledgeEdge]]:
         """
         Synthesizes PageKnowledge objects into a unified set of KnowledgeNodes and KnowledgeEdges.
@@ -39,6 +41,12 @@ class KnowledgeBuilderService:
         """
         if not page_knowledges:
             return [], []
+
+        # Pages accumulate over rounds; keep the most important ones so the prompt fits the
+        # context window (an overflowing prompt loses its beginning, where the instructions are)
+        max_pages = max(8, settings.OLLAMA_NUM_CTX // 500)
+        if len(page_knowledges) > max_pages:
+            page_knowledges = sorted(page_knowledges, key=lambda pk: pk.importance_score or 0.0, reverse=True)[:max_pages]
 
         compilation = []
         for i, pk in enumerate(page_knowledges):
@@ -66,16 +74,15 @@ class KnowledgeBuilderService:
         # Add validated claims to the compilation for knowledge building
         if validated_claims:
             claim_compilation = []
-            for i, claim in enumerate(validated_claims):
-                # Only include SUPPORTED and WEAK_SUPPORT claims (UNSUPPORTED are filtered out earlier)
-                claim_compilation.append(
-                    f"--- Validated Claim {i+1} ---\n"
-                    f"Claim: {claim.claim_text}\n"
-                    f"Evidence: {claim.evidence_snippet}\n"
-                    f"Extraction Confidence: {claim.confidence_score}\n"
-                    f"Validation Status: {claim.validation_status}\n"
-                    f"Support Score: {claim.support_score}\n"
-                )
+            # Only SUPPORTED and WEAK_SUPPORT claims arrive here; keep the best-supported
+            # ones so the prompt stays inside the model's context window.
+            ranked_claims = sorted(
+                validated_claims,
+                key=lambda c: (getattr(c, "support_score", 0.0) or 0.0, getattr(c, "confidence_score", 0.0) or 0.0),
+                reverse=True,
+            )[:max_claims]
+            for claim in ranked_claims:
+                claim_compilation.append(f"- {claim.claim_text} [{claim.validation_status}]")
             if claim_compilation:
                 compilation.append("\n--- Validated Claims from Sources ---\n")
                 compilation.extend(claim_compilation)
@@ -89,7 +96,7 @@ class KnowledgeBuilderService:
             "Produce a single JSON object containing two lists:\n"
             "1. \"nodes\": A list of distinct, key concepts or entities in the research topic.\n"
             "   Each node must have:\n"
-            "     - \"concept\": The name of the concept (keep it short and clear, e.g., \"RAG\", \"Vector Database\", \"Sparse Search\").\n"
+            "     - \"concept\": A short, clear name for the concept, taken from the source texts.\n"
             "     - \"description\": A concise explanation or summary of this concept based on the input text.\n"
             "     - \"confidence\": A float value between 0.0 and 1.0 representing how strongly supported/evidenced the concept is.\n"
             "     - \"source_count\": An integer representing the count of source pages that discussed this concept (usually between 1 and the total number of sources).\n"
@@ -112,6 +119,7 @@ class KnowledgeBuilderService:
             "properties": {
                 "nodes": {
                     "type": "array",
+                    "maxItems": 20,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -125,6 +133,7 @@ class KnowledgeBuilderService:
                 },
                 "edges": {
                     "type": "array",
+                    "maxItems": 30,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -146,7 +155,8 @@ class KnowledgeBuilderService:
             "model": self.model_name,
             "prompt": prompt,
             "stream": False,
-            "format": schema
+            "format": ollama_format(schema),
+            "options": ollama_options(max_tokens=2000),
         }
 
         max_retries = 3
@@ -160,11 +170,7 @@ class KnowledgeBuilderService:
                     f"Knowledge Graph Synthesis: calling Ollama (attempt {attempt + 1}/{max_retries})"
                 )
                 async with httpx.AsyncClient() as client:
-                    response = await client.post(
-                        f"{self.api_url}/api/generate",
-                        json=payload,
-                        timeout=timeout
-                    )
+                    response = await post_generate(client, f"{self.api_url}/api/generate", payload, timeout, attempt)
                     response.raise_for_status()
 
                     data = response.json()
@@ -254,7 +260,8 @@ class KnowledgeBuilderService:
                             raise KnowledgeBuilderError(f"Edge target_concept at index {idx} must be a non-empty string.")
 
                         if rel not in valid_rels:
-                            raise KnowledgeBuilderError(f"Edge relationship at index {idx} '{rel}' is invalid.")
+                            logger.warning(f"Edge relationship at index {idx} '{rel}' is invalid. Falling back to 'related_to'.")
+                            edge["relationship"] = "related_to"
 
                     # Successfully validated, break retry loop
                     break

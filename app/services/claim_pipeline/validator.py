@@ -2,7 +2,7 @@ import logging
 from typing import Tuple, Optional, List
 from uuid import uuid4
 
-from app.models.claim import ClaimCandidate, ClaimPredicate, Claim
+from app.models.claim import TripleClaimCandidate, ClaimPredicate, Claim
 from app.models.entity import Entity
 from app.models.evidence import Evidence
 from app.services.text_normalizer import TextNormalizer
@@ -33,7 +33,7 @@ class ClaimValidator:
         # return ("new-uuid", 0.9)
         return (str(uuid4()), 0.95)
 
-    def validate(self, candidate: ClaimCandidate, evidence: List[Evidence]) -> Tuple[bool, Optional[Claim], str]:
+    def validate(self, candidate: TripleClaimCandidate, evidence: List[Evidence]) -> Tuple[bool, Optional[Claim], str]:
         """
         Validates the candidate.
         Returns (passed, Claim, rejection_reason).

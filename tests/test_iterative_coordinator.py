@@ -1,290 +1,382 @@
-import pytest
-import json
+import itertools
+from contextlib import ExitStack
 from unittest.mock import patch, AsyncMock
 from uuid import UUID, uuid4
+
+import pytest
 from sqlmodel import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
-from app.models.session import ResearchSession, SessionStatus
+from app.models.claim import ClaimCandidate, ExtractedClaim
 from app.models.event import EventType
-from app.models.knowledge import KnowledgeNode, KnowledgeEdge, RelationshipType
-from app.models.gap import ResearchGap, GapPriority
+from app.models.fetched_page import FetchedPage
 from app.models.followup import FollowupQuery, FollowupPriority
-from app.services.scraper import PageContent
-from app.services.search import SearchResult
-from app.services.iterative_coordinator import IterativeResearchCoordinator, IterativeCoordinatorError
+from app.models.gap import ResearchGap, GapPriority
+from app.models.knowledge import KnowledgeNode, KnowledgeEdge, RelationshipType
+from app.models.query import ResearchIntentPlan
+from app.models.search import SearchCandidate, CandidatePool
+from app.models.session import ResearchSession, SessionStatus
+from app.models.validation import ClaimValidation
+from app.services.retrieval_pipeline import RetrievalPipelineResult
 
 pytestmark = pytest.mark.asyncio
 
+PAGE_TEXT = (
+    "Dense retrievers encode queries and documents into vectors. "
+    "In our benchmark, ColBERTv2 reached 0.397 MRR@10 on MS MARCO while BM25 reached 0.187. "
+) * 10
 
-# --- Setup Mock helpers ---
 
-def get_mock_page_content(url, title, content):
-    return PageContent(
-        url=url,
-        canonical_url=url,
-        title=title,
-        content=content,
-        content_hash=f"hash_{title}",
-        content_length=len(content),
-        raw_html_path="path.html",
-        extraction_quality_score=0.9,
-        fetch_status="success",
-        error_message=None,
-        metadata_=None
+# --- Helpers ---
+
+_page_counter = itertools.count()
+
+
+def make_retrieval_result(queries, **kwargs) -> RetrievalPipelineResult:
+    """A fresh candidate + fetched page for every retrieval call, as new URLs would be."""
+    n = next(_page_counter)
+    url = f"https://example.com/page-{n}"
+    candidate = SearchCandidate(
+        url=url, title=f"Page {n}", snippet="Snippet", source="searxng",
+        connector="SearXNGConnector", generated_query=queries[0], final_score=0.9,
     )
+    page = FetchedPage(
+        search_result_id=uuid4(), url=url, canonical_url=url, title=f"Page {n}",
+        content=PAGE_TEXT, content_hash=f"hash-{n}", content_length=len(PAGE_TEXT),
+        extraction_quality_score=1.0, fetch_status="success",
+    )
+    return RetrievalPipelineResult(candidates=[candidate], fetched_pages=[page], pool=CandidatePool(candidates=[candidate]))
+
+
+def empty_retrieval_result(queries, **kwargs) -> RetrievalPipelineResult:
+    return RetrievalPipelineResult(candidates=[], fetched_pages=[], pool=CandidatePool(candidates=[]))
+
+
+PLAN = ResearchIntentPlan(
+    entities=["dense retrievers"],
+    timeframe="2020-2026",
+    intents=["benchmark"],
+    queries=["dense retriever benchmark"],
+    sub_questions=["How do dense retrievers work?", "How do they compare to BM25?"],
+    confidence=0.9,
+)
+
+UNDERSTANDING = {
+    "summary": "Benchmark of dense retrievers",
+    "key_points": ["ColBERTv2 beats BM25"],
+    "main_topics": ["Dense Retrieval"],
+    "entities": ["ColBERTv2", "BM25"],
+    "importance_score": 0.9,
+}
+
+
+def build_graph(session_id, page_knowledges, validated_claims=None, **kwargs):
+    a, b = uuid4(), uuid4()
+    nodes = [
+        KnowledgeNode(id=a, session_id=session_id, concept="Dense Retrieval", description="d", confidence=0.9, source_count=1),
+        KnowledgeNode(id=b, session_id=session_id, concept="BM25", description="d", confidence=0.8, source_count=1),
+    ]
+    edges = [KnowledgeEdge(session_id=session_id, source_node=a, target_node=b, relationship=RelationshipType.CONTRASTS_WITH)]
+    return nodes, edges
+
+
+def discovery(coverage, status="partial"):
+    def _discover(session_id, question, nodes, edges, validated_claims=None, sub_questions=None, **kwargs):
+        return {
+            "known_topics": ["Dense Retrieval"],
+            "missing_topics": ["Latency"],
+            "confidence": coverage,
+            "coverage": coverage,
+            "sub_question_status": [{"sub_question": q, "status": status} for q in (sub_questions or [])],
+            "gaps": [ResearchGap(session_id=session_id, topic="Latency", reason="No latency numbers", priority=GapPriority.HIGH)],
+        }
+    return _discover
+
+
+def planner(queries):
+    def _plan(session_id, question, nodes, edges, gaps, *args, **kwargs):
+        return [
+            FollowupQuery(session_id=session_id, query=q, reason="Address gap", priority=FollowupPriority.HIGH)
+            for q in queries
+        ]
+    return _plan
+
+
+class Mocks:
+    """Patches every external dependency of the coordinator (Ollama, search, browser, reranker)."""
+
+    def __init__(self):
+        self._stack = ExitStack()
+
+    def __enter__(self):
+        def p(target, **kwargs):
+            return self._stack.enter_context(patch(target, new_callable=AsyncMock, **kwargs))
+
+        self.plan = p("app.services.llm.LLMService.plan_queries", return_value=PLAN)
+        self.answer = p("app.services.llm.LLMService.generate_response",
+                        return_value="Dense retrievers beat BM25 on MS MARCO [1].\n\n## References\n[1] Page")
+        self.first_url = None
+
+        def _retrieve(queries, **kwargs):
+            result = make_retrieval_result(queries, **kwargs)
+            if self.first_url is None:
+                self.first_url = result.candidates[0].url
+            return result
+
+        self.retrieve = p("app.services.retrieval_pipeline.RetrievalPipeline.retrieve_and_fetch",
+                          side_effect=_retrieve)
+        self.extract = p("app.services.claim_extractor.ClaimExtractor.extract_claims", side_effect=self._claims)
+        self.validate = p("app.services.validator.ClaimValidator.validate_claims_batch",
+                          side_effect=lambda items, **kw: [
+                              {"support_score": 0.9, "validation_status": "SUPPORTED", "reason": "Stated directly"}
+                              for _ in items
+                          ])
+        self.understand = p("app.services.page_understanding.PageUnderstandingService.analyze_page",
+                            return_value=UNDERSTANDING)
+        self.build = p("app.services.knowledge_builder.KnowledgeBuilderService.build_knowledge_graph",
+                       side_effect=build_graph)
+        self.discover = p("app.services.gap_discovery.GapDiscoveryService.find_research_gaps",
+                          side_effect=discovery(0.5))
+        self.followups = p("app.services.research_planner.ResearchPlannerV2.generate_followup_queries",
+                           side_effect=planner(["dense retriever latency"]))
+        p("app.services.strategy_learning.StrategyLearningEngine.consult_and_adapt", return_value={})
+        p("app.services.strategy_learning.StrategyLearningEngine.learn_strategy", return_value=None)
+        p("app.services.scraper.ScraperService.stop", return_value=None)
+        # No cross-encoder in tests: passage selection falls back to BM25
+        self._stack.enter_context(patch(
+            "app.services.retrieval_pipeline.RetrievalPipeline.score_pairs", return_value=None
+        ))
+        self.publish = self._stack.enter_context(
+            patch.object(app.state.event_bus, "publish", wraps=app.state.event_bus.publish)
+        )
+        return self
+
+    @staticmethod
+    def _claims(page_content, source_url, research_question=None, **kwargs):
+        claim = ClaimCandidate(
+            claim_text=f"ColBERTv2 reached 0.397 MRR@10 on MS MARCO ({source_url})",
+            evidence_snippet="ColBERTv2 reached 0.397 MRR@10 on MS MARCO",
+            confidence_score=0.9,
+        )
+        return [(claim, 0, "chunkhash")]
+
+    def published_types(self):
+        return [c.kwargs.get("event_type") or c.args[0] for c in self.publish.call_args_list]
+
+    def __exit__(self, *exc):
+        return self._stack.__exit__(*exc)
+
+
+def first_call_url(mocks) -> str:
+    # URL of the page returned by the first retrieval call
+    return mocks.first_url
+
+
+async def get_session_status(db_session: AsyncSession, session_id: UUID):
+    db_session.expire_all()
+    result = await db_session.execute(select(ResearchSession).where(ResearchSession.id == session_id))
+    return result.scalars().first().status
 
 
 # --- Tests ---
 
-async def test_iterative_coordinator_stops_due_to_threshold(client, db_session: AsyncSession):
-    """
-    Tests that the IterativeResearchCoordinator terminates immediately in round 0
-    if the gap discovery confidence score meets or exceeds the confidence threshold.
-    """
-    pc = get_mock_page_content("https://domain.com/p1", "Page 1", "Dense retriever optimization")
-    
-    mock_understanding_res = {
-        "summary": "Page 1 summary",
-        "key_points": ["Point A"],
-        "main_topics": ["Dense Retriever"],
-        "entities": ["retrievers"],
-        "importance_score": 0.9
-    }
-    
-    node_id_1 = uuid4()
-    node_id_2 = uuid4()
-    mock_nodes = [
-        KnowledgeNode(id=node_id_1, concept="Dense Retrieval", description="Concept description", confidence=0.9, source_count=1),
-        KnowledgeNode(id=node_id_2, concept="Hybrid Search", description="Concept description", confidence=0.8, source_count=1)
-    ]
-    mock_edges = [
-        KnowledgeEdge(source_node=node_id_1, target_node=node_id_2, relationship=RelationshipType.SUPPORTS)
-    ]
-
-    mock_discovery_res = {
-        "known_topics": ["Dense Retrieval"],
-        "missing_topics": ["Hybrid retrieval benchmarks"],
-        "confidence": 0.85,  # >= default threshold of 0.8
-        "gaps": [
-            ResearchGap(topic="Hybrid retrieval benchmarks", reason="No benchmark", priority=GapPriority.MEDIUM)
-        ]
-    }
-
-    mock_followups = [
-        FollowupQuery(query="Hybrid search benchmarks", reason="Address gap", priority=FollowupPriority.MEDIUM)
-    ]
-
-    with patch("app.services.llm.LLMService.generate_queries", new_callable=AsyncMock) as mock_llm_gen, \
-         patch("app.services.search.SearchService.search", new_callable=AsyncMock) as mock_search_run, \
-         patch("app.services.scraper.ScraperService.start", new_callable=AsyncMock) as mock_scraper_start, \
-         patch("app.services.scraper.ScraperService.stop", new_callable=AsyncMock) as mock_scraper_stop, \
-         patch("app.services.scraper.ScraperService.fetch_and_extract", new_callable=AsyncMock) as mock_fetch, \
-         patch("app.services.page_understanding.PageUnderstandingService.analyze_page", new_callable=AsyncMock) as mock_understand, \
-         patch("app.services.knowledge_builder.KnowledgeBuilderService.build_knowledge_graph", new_callable=AsyncMock) as mock_build, \
-         patch("app.services.gap_discovery.GapDiscoveryService.find_research_gaps", new_callable=AsyncMock) as mock_discover, \
-         patch("app.services.research_planner.ResearchPlannerV2.generate_followup_queries", new_callable=AsyncMock) as mock_plan, \
-         patch.object(app.state.event_bus, "publish", wraps=app.state.event_bus.publish) as spy_publish:
-
-        mock_llm_gen.return_value = ["query 1"]
-        mock_search_run.return_value = [
-            SearchResult(title="P1", url="https://domain.com/p1", snippet="Snippet", engine="searxng", score=0.9)
-        ]
-        mock_fetch.return_value = pc
-        mock_understand.return_value = mock_understanding_res
-
-        def mock_build_fn(session_id, all_page_knowledges, validated_claims=None):
-            for n in mock_nodes:
-                n.session_id = session_id
-            for e in mock_edges:
-                e.session_id = session_id
-            return mock_nodes, mock_edges
-
-        mock_build.side_effect = mock_build_fn
-
-        def mock_discover_fn(session_id, question, nodes, edges, validated_claims=None):
-            for g in mock_discovery_res["gaps"]:
-                g.session_id = session_id
-            return mock_discovery_res
-
-        mock_discover.side_effect = mock_discover_fn
-
-        def mock_plan_fn(session_id, question, nodes, edges, gaps, *args, **kwargs):
-            for fq in mock_followups:
-                fq.session_id = session_id
-            return mock_followups
-
-        mock_plan.side_effect = mock_plan_fn
-
+async def test_stops_when_sub_question_coverage_reaches_threshold(client, db_session: AsyncSession):
+    with Mocks() as m:
+        m.discover.side_effect = discovery(0.85)
         response = await client.post(
             "/api/v1/research/run-iterative",
-            json={"question": "Optimize Dense Retrievers?", "confidence_threshold": 0.8}
+            json={"question": "How good are dense retrievers?", "confidence_threshold": 0.8},
         )
 
-        assert response.status_code == 200
-        data = response.json()
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["rounds_executed"] == 1
+    assert data["stopped_reason"] == "threshold_reached"
+    assert data["final_coverage_score"] == 0.85
+    assert data["sub_questions"] == PLAN.sub_questions
+    # Follow-ups are not planned once the threshold is reached
+    m.followups.assert_not_called()
 
-        assert data["rounds_executed"] == 1
-        assert data["stopped_reason"] == "threshold_reached"
-        assert data["final_confidence_score"] == 0.85
-        assert data["final_coverage_score"] == 0.5  # 1 known, 1 missing -> 0.5
-        assert len(data["round_metrics"]) == 1
-        
-        # Verify db status completed
-        session_id = UUID(data["session_id"])
-        db_session.expire_all()
-        session_stmt = select(ResearchSession).where(ResearchSession.id == session_id)
-        res = await db_session.execute(session_stmt)
-        session_rec = res.scalars().first()
-        assert session_rec.status == SessionStatus.COMPLETED
+    # Long pages are narrowed to the parts relevant to the question and its sub-questions
+    assert "How do they compare to BM25?" in m.extract.call_args.kwargs["focus"]
+    assert "How do they compare to BM25?" in m.understand.call_args.kwargs["focus"]
 
-        # Verify events
-        published_types = [call.args[0] for call in spy_publish.call_args_list]
-        assert EventType.RESEARCH_ROUND_STARTED in published_types
-        assert EventType.RESEARCH_ROUND_COMPLETED in published_types
-        assert EventType.RESEARCH_STOPPED in published_types
-        assert EventType.SESSION_COMPLETED in published_types
+    # Sub-questions reach gap discovery, and retrieval is scored against the question
+    assert m.discover.call_args.kwargs["sub_questions"] == PLAN.sub_questions
+    assert m.retrieve.call_args.kwargs["question"] == "How good are dense retrievers?"
+
+    session_id = UUID(data["session_id"])
+    assert await get_session_status(db_session, session_id) == SessionStatus.COMPLETED
+
+    published = m.published_types()
+    for expected in (EventType.RESEARCH_ROUND_STARTED, EventType.RESEARCH_ROUND_COMPLETED,
+                     EventType.RESEARCH_STOPPED, EventType.SESSION_COMPLETED):
+        assert expected in published
 
 
-async def test_iterative_coordinator_stops_due_to_max_rounds(client, db_session: AsyncSession):
-    """
-    Tests that the IterativeResearchCoordinator runs for exactly max_rounds if
-    confidence threshold is not reached.
-    """
-    pc = get_mock_page_content("https://domain.com/p1", "Page 1", "Content")
+async def test_claims_and_validations_are_persisted(client, db_session: AsyncSession):
+    with Mocks() as m:
+        m.discover.side_effect = discovery(0.9)
+        response = await client.post("/api/v1/research/run-iterative", json={"question": "What is dense retrieval?"})
 
-    mock_understanding_res = {
-        "summary": "Page summary", "key_points": [], "main_topics": [], "entities": [], "importance_score": 0.8
-    }
+    session_id = UUID(response.json()["session_id"])
+    claims = (await db_session.execute(
+        select(ExtractedClaim).where(ExtractedClaim.session_id == session_id)
+    )).scalars().all()
+    assert len(claims) == 1
+    assert claims[0].claim_text.startswith("ColBERTv2 reached 0.397")
 
-    mock_nodes_r0 = [KnowledgeNode(concept="Concept A", description="Desc", confidence=0.9, source_count=1)]
-    mock_nodes_r1 = [
-        KnowledgeNode(concept="Concept A", description="Desc", confidence=0.9, source_count=1),
-        KnowledgeNode(concept="Concept B", description="Desc", confidence=0.8, source_count=2)
-    ]
+    validations = (await db_session.execute(
+        select(ClaimValidation).where(ClaimValidation.claim_id == claims[0].id)
+    )).scalars().all()
+    assert len(validations) == 1
+    assert validations[0].validation_status.value == "SUPPORTED"
 
-    mock_discovery_res_r0 = {
-        "known_topics": ["Topic A"], "missing_topics": ["Topic B", "Topic C"], "confidence": 0.5,
-        "gaps": [ResearchGap(topic="Topic B", reason="Reason", priority=GapPriority.MEDIUM)]
-    }
-    mock_discovery_res_r1 = {
-        "known_topics": ["Topic A", "Topic B"], "missing_topics": ["Topic C"], "confidence": 0.6,
-        "gaps": [ResearchGap(topic="Topic C", reason="Reason", priority=GapPriority.MEDIUM)]
-    }
 
-    mock_followups = [
-        FollowupQuery(query="planned query", reason="reason", priority=FollowupPriority.MEDIUM)
-    ]
+async def test_answer_is_synthesized_with_validated_citations(client, db_session: AsyncSession):
+    with Mocks() as m:
+        m.discover.side_effect = discovery(0.9)
+        response = await client.post("/api/v1/research/run-iterative", json={"question": "What is dense retrieval?"})
 
-    with patch("app.services.llm.LLMService.generate_queries", new_callable=AsyncMock) as mock_llm_gen, \
-         patch("app.services.search.SearchService.search", new_callable=AsyncMock) as mock_search_run, \
-         patch("app.services.scraper.ScraperService.start", new_callable=AsyncMock) as mock_scraper_start, \
-         patch("app.services.scraper.ScraperService.stop", new_callable=AsyncMock) as mock_scraper_stop, \
-         patch("app.services.scraper.ScraperService.fetch_and_extract", new_callable=AsyncMock) as mock_fetch, \
-         patch("app.services.page_understanding.PageUnderstandingService.analyze_page", new_callable=AsyncMock) as mock_understand, \
-         patch("app.services.knowledge_builder.KnowledgeBuilderService.build_knowledge_graph", new_callable=AsyncMock) as mock_build, \
-         patch("app.services.gap_discovery.GapDiscoveryService.find_research_gaps", new_callable=AsyncMock) as mock_discover, \
-         patch("app.services.research_planner.ResearchPlannerV2.generate_followup_queries", new_callable=AsyncMock) as mock_plan, \
-         patch.object(app.state.event_bus, "publish", wraps=app.state.event_bus.publish) as spy_publish:
+    data = response.json()
+    answer_md = data["answer_markdown"]
+    # Overview first, then one section per sub-question, then gaps from the sub-question grades
+    assert answer_md.startswith("Dense retrievers beat BM25 on MS MARCO [1].")
+    for sub_question in PLAN.sub_questions:
+        assert f"### {sub_question}" in answer_md
+    assert "### Gaps and uncertainties" in answer_md
+    assert "Only partly answered by the sources read: How do they compare to BM25?" in answer_md
+    # The model's own references list is stripped; citations come from real sources
+    assert "## References" not in answer_md
+    assert data["answer_id"] is not None
 
-        mock_llm_gen.return_value = ["query 1"]
-        mock_search_run.return_value = [
-            SearchResult(title="P1", url="https://domain.com/p1", snippet="Snippet", engine="searxng", score=0.9)
-        ]
-        mock_fetch.return_value = pc
-        mock_understand.return_value = mock_understanding_res
+    answer = await client.get(f"/api/v1/research/{data['session_id']}/answer")
+    assert answer.status_code == 200
+    body = answer.json()
+    assert body["citations"][0]["number"] == 1
+    assert body["citations"][0]["url"].startswith("https://example.com/page-")
+    assert body["sub_questions"][0]["sub_question"] == PLAN.sub_questions[0]
 
-        # Stateful side effects to correctly bind session_id and execute sequentially
-        build_call_count = 0
-        def mock_build_fn(session_id, all_page_knowledges, validated_claims=None):
-            nonlocal build_call_count
-            if build_call_count == 0:
-                build_call_count += 1
-                for n in mock_nodes_r0:
-                    n.session_id = session_id
-                return mock_nodes_r0, []
-            else:
-                for n in mock_nodes_r1:
-                    n.session_id = session_id
-                return mock_nodes_r1, []
+    # Each section prompt numbers its sources and includes the relevant verified claims;
+    # the last call writes the overview from the sections
+    prompts = [c.args[0] for c in m.answer.call_args_list]
+    section_prompts = [p for p in prompts if "This section answers:" in p]
+    assert len(section_prompts) == len(PLAN.sub_questions)
+    assert all("[1] Page" in p for p in section_prompts)
+    assert any("ColBERTv2 reached 0.397 MRR@10" in p for p in section_prompts)
+    assert any("Below are the sections of a research report" in p for p in prompts)
 
-        mock_build.side_effect = mock_build_fn
 
-        discover_call_count = 0
-        def mock_discover_fn(session_id, question, nodes, edges, validated_claims=None):
-            nonlocal discover_call_count
-            if discover_call_count == 0:
-                discover_call_count += 1
-                for g in mock_discovery_res_r0["gaps"]:
-                    g.session_id = session_id
-                return mock_discovery_res_r0
-            else:
-                for g in mock_discovery_res_r1["gaps"]:
-                    g.session_id = session_id
-                return mock_discovery_res_r1
-
-        mock_discover.side_effect = mock_discover_fn
-
-        def mock_plan_fn(session_id, question, nodes, edges, gaps, *args, **kwargs):
-            for fq in mock_followups:
-                fq.session_id = session_id
-            return mock_followups
-
-        mock_plan.side_effect = mock_plan_fn
-
+async def test_runs_until_max_rounds_with_followups_and_new_urls(client, db_session: AsyncSession):
+    with Mocks() as m:
         response = await client.post(
             "/api/v1/research/run-iterative",
-            json={"question": "Test rounds?", "max_rounds": 2, "confidence_threshold": 0.9}
+            json={"question": "Test rounds?", "max_rounds": 2, "confidence_threshold": 0.9},
         )
 
-        assert response.status_code == 200
-        data = response.json()
+    data = response.json()
+    assert data["rounds_executed"] == 2
+    assert data["stopped_reason"] == "max_rounds_reached"
+    assert [r["round_number"] for r in data["round_metrics"]] == [0, 1]
 
-        assert data["rounds_executed"] == 2
-        assert data["stopped_reason"] == "max_rounds_reached"
-        assert data["final_confidence_score"] == 0.6
-        assert len(data["round_metrics"]) == 2
-
-        # Round 0 metrics
-        m0 = data["round_metrics"][0]
-        assert m0["round_number"] == 0
-        assert m0["confidence_score"] == 0.5
-        assert m0["knowledge_growth"] == 1  # 1 concept added from 0
-
-        # Round 1 metrics
-        m1 = data["round_metrics"][1]
-        assert m1["round_number"] == 1
-        assert m1["confidence_score"] == 0.6
-        assert m1["knowledge_growth"] == 1  # 2 concepts total minus 1 prior concept
+    first_call, second_call = m.retrieve.call_args_list
+    assert first_call.args[0] == PLAN.queries
+    # Round 2 searches the sub-questions still open, then the planned follow-ups...
+    assert second_call.args[0] == PLAN.sub_questions + ["dense retriever latency"]
+    # ...and skips URLs already attempted
+    assert first_call.kwargs["exclude_urls"] == set()
+    assert second_call.kwargs["exclude_urls"] == {first_call_url(m)}
+    # Follow-ups are only planned when another round can use them
+    assert m.followups.call_count == 1
 
 
-async def test_iterative_coordinator_fails_gracefully(client, db_session: AsyncSession):
-    """
-    Tests that a step failure in the iterative research coordinator transitions session status
-    to FAILED and publishes RESEARCH_FAILED events.
-    """
-    with patch("app.services.llm.LLMService.generate_queries", new_callable=AsyncMock) as mock_llm_gen, \
-         patch.object(app.state.event_bus, "publish", wraps=app.state.event_bus.publish) as spy_publish:
-
-        # Let query generation raise an exception
-        mock_llm_gen.side_effect = RuntimeError("Ollama server down")
-
+async def test_stops_when_followups_repeat_earlier_queries(client):
+    with Mocks() as m:
+        # Every sub-question answered (but below threshold), and the only follow-up repeats round 0
+        m.discover.side_effect = discovery(0.5, status="answered")
+        m.followups.side_effect = planner(["Dense Retriever Benchmark"])  # same as round 0, different case
         response = await client.post(
             "/api/v1/research/run-iterative",
-            json={"question": "Test rounds?"}
+            json={"question": "What is dense retrieval?", "max_rounds": 3, "confidence_threshold": 0.9},
         )
 
-        assert response.status_code == 502
-        assert "Iterative research loop failed" in response.json()["detail"]
+    data = response.json()
+    assert data["rounds_executed"] == 1
+    assert data["stopped_reason"] == "no_more_queries"
+    assert m.retrieve.call_count == 1
+    # An answer is still written from what was found
+    assert data["answer_markdown"]
 
-        # Verify db status failed
-        session_stmt = select(ResearchSession).order_by(ResearchSession.created_at.desc())
-        res = await db_session.execute(session_stmt)
-        session_rec = res.scalars().first()
-        assert session_rec.status == SessionStatus.FAILED
 
-        # Verify events
-        published_types = [call.args[0] for call in spy_publish.call_args_list]
-        assert EventType.RESEARCH_FAILED in published_types
-        assert EventType.SESSION_FAILED in published_types
+async def test_stops_when_a_round_finds_no_new_sources(client):
+    with Mocks() as m:
+        m.retrieve.side_effect = [make_retrieval_result(["q"]), empty_retrieval_result(["q"])]
+        response = await client.post(
+            "/api/v1/research/run-iterative",
+            json={"question": "What is dense retrieval?", "max_rounds": 3, "confidence_threshold": 0.9},
+        )
+
+    data = response.json()
+    assert data["rounds_executed"] == 1
+    assert data["stopped_reason"] == "no_new_sources"
+    assert data["answer_markdown"]
+
+
+async def test_answer_failure_does_not_fail_the_session(client, db_session: AsyncSession):
+    with Mocks() as m:
+        m.discover.side_effect = discovery(0.9)
+        m.answer.side_effect = RuntimeError("Ollama crashed")
+        response = await client.post("/api/v1/research/run-iterative", json={"question": "What is dense retrieval?"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["answer_markdown"] is None
+    assert await get_session_status(db_session, UUID(data["session_id"])) == SessionStatus.COMPLETED
+
+    answer = await client.get(f"/api/v1/research/{data['session_id']}/answer")
+    assert answer.status_code == 404
+
+
+async def test_page_analysis_failure_skips_only_that_page(client):
+    with Mocks() as m:
+        m.discover.side_effect = discovery(0.9)
+        m.understand.side_effect = RuntimeError("bad page")
+        response = await client.post("/api/v1/research/run-iterative", json={"question": "What is dense retrieval?"})
+
+    assert response.status_code == 200
+    assert response.json()["stopped_reason"] == "threshold_reached"
+
+
+async def test_fails_gracefully_when_planning_fails(client, db_session: AsyncSession):
+    with Mocks() as m:
+        m.plan.side_effect = RuntimeError("Ollama server down")
+        response = await client.post("/api/v1/research/run-iterative", json={"question": "What is dense retrieval?"})
+
+    assert response.status_code == 502
+    assert "Iterative research loop failed" in response.json()["detail"]
+
+    session_id = (await db_session.execute(
+        select(ResearchSession.id).order_by(ResearchSession.created_at.desc())
+    )).scalars().first()
+    assert await get_session_status(db_session, session_id) == SessionStatus.FAILED
+
+    published = m.published_types()
+    assert EventType.RESEARCH_FAILED in published
+    assert EventType.SESSION_FAILED in published
+
+
+async def test_minimum_rounds_run_even_when_round_one_looks_complete(client, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "MIN_RESEARCH_ROUNDS", 2)
+    with Mocks() as m:
+        m.discover.side_effect = discovery(0.9)
+        response = await client.post(
+            "/api/v1/research/run-iterative", json={"question": "What is dense retrieval?", "max_rounds": 3}
+        )
+
+    data = response.json()
+    assert data["rounds_executed"] == 2
+    assert data["stopped_reason"] == "threshold_reached"
+    assert m.followups.call_count == 1

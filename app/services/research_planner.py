@@ -9,6 +9,7 @@ from app.models.knowledge import KnowledgeNode, KnowledgeEdge
 from app.models.gap import ResearchGap
 from app.models.followup import FollowupQuery, FollowupPriority
 from app.models.llm_metrics import LLMCallMetrics
+from app.services.ollama_utils import ollama_format, ollama_options, post_generate
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,10 @@ class ResearchPlannerV2:
             "     high-priority gaps.\n\n"
             "Rules:\n"
             "- Focus only on generating queries that target the provided gaps and help answer the original Question.\n"
+            "- Generate 3 to 5 queries, at least one per high-priority gap.\n"
+            "- Stay within the scope of the original Question; do not search for aspects it does not ask about.\n"
+            "- Write each query the way an expert types into a search engine: short and keyword-rich, naming the "
+            "specific entities from the Question (not vague phrases like \"more information about the topic\").\n"
             "- Respond ONLY with a JSON object containing the \"followup_queries\" key.\n\n"
             f"{strategy_context}"
             f"Research Question:\n{question}\n\n"
@@ -102,6 +107,7 @@ class ResearchPlannerV2:
             "properties": {
                 "followup_queries": {
                     "type": "array",
+                    "maxItems": 6,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -120,7 +126,8 @@ class ResearchPlannerV2:
             "model": self.model_name,
             "prompt": prompt,
             "stream": False,
-            "format": schema
+            "format": ollama_format(schema),
+            "options": ollama_options(max_tokens=700),
         }
 
         max_retries = 3
@@ -134,11 +141,7 @@ class ResearchPlannerV2:
                     f"Followup Query Planning: calling Ollama (attempt {attempt + 1}/{max_retries})"
                 )
                 async with httpx.AsyncClient() as client:
-                    response = await client.post(
-                        f"{self.api_url}/api/generate",
-                        json=payload,
-                        timeout=timeout
-                    )
+                    response = await post_generate(client, f"{self.api_url}/api/generate", payload, timeout, attempt)
                     response.raise_for_status()
 
                     data = response.json()

@@ -54,7 +54,7 @@ class SearchCandidate(SQLModel):
     generated_query: str  # The exact query string that produced this candidate
     scores: dict = Field(default_factory=dict) # e.g. {"retrieval": 0.8, "credibility": 0.9}
     final_score: float = Field(default=0.0)
-    metadata: dict = Field(default_factory=dict)
+    source_metadata: dict = Field(default_factory=dict)
 
 
 class CandidatePool(SQLModel):

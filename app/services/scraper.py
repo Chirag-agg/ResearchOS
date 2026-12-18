@@ -60,10 +60,12 @@ class BrowserManager:
         self._playwright = None
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
-        
+
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
+        # Set once the browser is usable, or once launching it has failed
         self._ready_event = threading.Event()
+        self._start_error: Optional[BaseException] = None
         self._lock = asyncio.Lock()
 
     def _thread_worker(self):
@@ -72,13 +74,23 @@ class BrowserManager:
             loop = asyncio.ProactorEventLoop()
         else:
             loop = asyncio.new_event_loop()
-            
+
         asyncio.set_event_loop(loop)
+
+        try:
+            loop.run_until_complete(self._start_playwright())
+        except BaseException as e:
+            logger.error(f"Failed to launch Chromium: {e}")
+            self._start_error = e
+            loop.run_until_complete(self._stop_playwright())
+            loop.close()
+            self._ready_event.set()
+            return
+
+        # Publish the loop only once the browser is usable, so no fetch can run before then
         self._loop = loop
-        
-        loop.run_until_complete(self._start_playwright())
         self._ready_event.set()
-        
+
         try:
             loop.run_forever()
         finally:
@@ -120,14 +132,23 @@ class BrowserManager:
         logger.info("Chromium browser shut down.")
 
     async def start(self) -> None:
-        """Start the Playwright background thread if not running."""
+        """
+        Start the Playwright background thread if not running, and wait until the browser is
+        ready. Safe to call concurrently: every caller waits for the same launch.
+        """
         async with self._lock:
-            if self._thread is not None:
-                return
-
-            self._thread = threading.Thread(target=self._thread_worker, daemon=True)
-            self._thread.start()
-            await asyncio.to_thread(self._ready_event.wait)
+            if self._thread is None:
+                self._start_error = None
+                self._ready_event.clear()
+                self._thread = threading.Thread(target=self._thread_worker, daemon=True)
+                self._thread.start()
+        await asyncio.to_thread(self._ready_event.wait)
+        if self._start_error is not None:
+            error = self._start_error
+            # Allow a later call to try launching again
+            async with self._lock:
+                self._thread = None
+            raise ScraperError(f"Could not start Chromium: {error}")
 
     async def stop(self) -> None:
         """Gracefully shut down the browser thread."""
@@ -137,6 +158,7 @@ class BrowserManager:
                 await asyncio.to_thread(self._thread.join)
             self._thread = None
             self._loop = None
+            self._ready_event.clear()
 
     async def _do_fetch(self, url: str) -> tuple[Optional[str], str]:
         """Internal coroutine that runs on the background loop."""
@@ -158,7 +180,7 @@ class BrowserManager:
 
     async def fetch(self, url: str) -> tuple[Optional[str], str]:
         """Fetch a page by dispatching to the background thread."""
-        if not self._loop:
+        if self._loop is None:
             await self.start()
         future = asyncio.run_coroutine_threadsafe(self._do_fetch(url), self._loop)
         return await asyncio.wrap_future(future)
@@ -205,17 +227,26 @@ class ScraperService:
         This method never raises — failures are captured in PageContent.fetch_status
         so one bad URL doesn't tank the entire batch.
         """
+        if self._looks_like_pdf(url):
+            return await self._fetch_pdf(url)
+
         try:
             logger.info(f"Fetching URL: {url}")
-            
+
             # Fetch using the background Playwright thread
-            title, raw_html = await self._browser_manager.fetch(url)
+            try:
+                title, raw_html = await self._browser_manager.fetch(url)
+            except Exception as e:
+                # Chromium hands PDFs (and other binary files) to the download manager
+                if "download" in str(e).lower():
+                    return await self._fetch_pdf(url)
+                raise
 
             # Store raw HTML to disk
             raw_html_path = self._store_raw_html(url, raw_html)
 
-            # Extract clean text with Trafilatura
-            content, metadata = self._extract_content(raw_html, url)
+            # Extract clean text with Trafilatura (CPU-bound; keep it off the event loop)
+            content, metadata = await asyncio.to_thread(self._extract_content, raw_html, url)
 
             # Compute derived fields
             content_hash = self._compute_hash(content)
@@ -252,6 +283,76 @@ class ScraperService:
                 canonical_url=self._compute_canonical_url(url),
                 fetch_status=fetch_status,
                 error_message=f"{error_type}: {str(e)[:500]}",
+                content_hash=self._compute_hash(""),
+            )
+
+    @staticmethod
+    def _looks_like_pdf(url: str) -> bool:
+        path = urlparse(url).path.lower()
+        return path.endswith(".pdf") or "/pdf/" in path and urlparse(url).netloc.endswith("arxiv.org")
+
+    async def _fetch_pdf(self, url: str, max_pages: int = 40) -> PageContent:
+        """
+        Download a PDF over HTTP and extract its text with pypdf.
+        Never raises; failures are reported through fetch_status like HTML fetches.
+        """
+        import httpx
+
+        logger.info(f"Fetching PDF: {url}")
+        try:
+            try:
+                from pypdf import PdfReader
+            except ImportError:
+                raise ScraperError("pypdf is not installed; run: pip install pypdf")
+
+            timeout = httpx.Timeout(self._browser_manager.timeout_ms / 1000)
+            headers = {"User-Agent": "Mozilla/5.0 (compatible; ResearchOS/1.0)"}
+            async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
+                response = await client.get(url, timeout=timeout)
+                response.raise_for_status()
+                data = response.content
+
+            if not data.startswith(b"%PDF"):
+                raise ScraperError("Response is not a PDF document")
+
+            def _extract() -> tuple[str, Optional[str]]:
+                import io
+                reader = PdfReader(io.BytesIO(data))
+                texts = []
+                for page in reader.pages[:max_pages]:
+                    try:
+                        texts.append(page.extract_text() or "")
+                    except Exception:
+                        continue
+                title = None
+                try:
+                    title = reader.metadata.title if reader.metadata else None
+                except Exception:
+                    pass
+                return "\n\n".join(t.strip() for t in texts if t.strip()), title
+
+            content, title = await asyncio.to_thread(_extract)
+            # Re-join words hyphenated across line breaks
+            content = re.sub(r"(\w)-\n(\w)", r"\1\2", content)
+
+            return PageContent(
+                url=url,
+                canonical_url=self._compute_canonical_url(url),
+                title=title or None,
+                content=content,
+                content_hash=self._compute_hash(content),
+                content_length=len(content),
+                extraction_quality_score=self._compute_quality_score(content),
+                fetch_status="success",
+                metadata_=json.dumps({"content_source": "pdf"}),
+            )
+        except Exception as e:
+            logger.warning(f"Failed to fetch PDF {url}: {e}")
+            return PageContent(
+                url=url,
+                canonical_url=self._compute_canonical_url(url),
+                fetch_status="timeout" if "timeout" in type(e).__name__.lower() else "failed",
+                error_message=f"{type(e).__name__}: {str(e)[:500]}",
                 content_hash=self._compute_hash(""),
             )
 
@@ -299,6 +400,20 @@ class ScraperService:
             )
 
             content = result or ""
+
+            # Precision mode drops too much on some layouts (docs sites, long technical pages)
+            if len(content) < 400:
+                recall_result = trafilatura.extract(
+                    html,
+                    url=url,
+                    include_comments=False,
+                    include_tables=True,
+                    include_links=False,
+                    favor_recall=True,
+                    deduplicate=True,
+                )
+                if recall_result and len(recall_result) > len(content):
+                    content = recall_result
 
             # Extract metadata separately
             metadata = {}
