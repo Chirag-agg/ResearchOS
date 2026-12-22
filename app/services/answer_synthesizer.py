@@ -828,22 +828,31 @@ class AnswerSynthesizer:
     ) -> List[Tuple[str, str]]:
         """
         Remove sentences that nearly repeat a sentence from an earlier section (or earlier in the
-        same section). Similarity is word overlap, ignoring citation markers. A section left
-        empty is dropped.
+        same section). Similarity is word overlap, ignoring citation markers. A section's opening
+        sentence is its direct answer, so it stays while the section still adds something else.
+        A section left with nothing new is dropped.
         """
         seen: List[Set[str]] = []
         cleaned: List[Tuple[str, str]] = []
         for heading, text in sections:
             kept_lines: List[str] = []
+            opening = True
+            adds_something = False
             for line in text.splitlines():
                 prefix = re.match(r"^\s*(?:[-*]|\d+[.)])\s+", line)
                 marker = prefix.group(0) if prefix else ""
                 body = line[len(marker):]
                 kept_sentences = []
-                for sentence in re.split(r"(?<=[.!?])\s+", body):
+                for sentence in split_sentences(body):
                     terms = set(tokens(_CITATION_RE.sub("", sentence)))
-                    if len(terms) >= 4 and any(_jaccard(terms, prior) >= threshold for prior in seen):
-                        continue
+                    if len(terms) >= 4:
+                        repeated = any(_jaccard(terms, prior) >= threshold for prior in seen)
+                        if repeated and not opening:
+                            continue
+                        opening = False
+                        adds_something = adds_something or not repeated
+                    elif terms:
+                        adds_something = True
                     if terms:
                         seen.append(terms)
                     kept_sentences.append(sentence)
@@ -853,7 +862,7 @@ class AnswerSynthesizer:
                 elif not line.strip():
                     kept_lines.append("")
             new_text = re.sub(r"\n{3,}", "\n\n", "\n".join(kept_lines)).strip()
-            if new_text:
+            if new_text and adds_something:
                 cleaned.append((heading, new_text))
         return cleaned
 

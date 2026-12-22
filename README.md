@@ -67,7 +67,7 @@ playwright install chromium
 Install [Ollama](https://ollama.com) and pull an instruction-tuned model that is good at following JSON schemas. The model named in `LLM_MODEL` must be pulled, or every run fails at the first step.
 
 ```bash
-ollama pull llama3.1:8b
+ollama pull qwen3.5:4b-q4_K_M
 ```
 
 Larger or newer models give noticeably better answers if your hardware allows. To run several LLM calls at once, set `OLLAMA_NUM_PARALLEL` on the Ollama server and raise `LLM_CONCURRENCY` to match.
@@ -89,7 +89,7 @@ This starts SearXNG on `http://localhost:8080` (bound to localhost only) using `
 Create `.env` in the project root (it is git-ignored). Everything has a default; set at least the model:
 
 ```env
-LLM_MODEL="llama3.1:8b"
+LLM_MODEL="qwen3.5:4b-q4_K_M"
 OLLAMA_API_URL="http://localhost:11434"
 SEARXNG_URL="http://localhost:8080"
 ```

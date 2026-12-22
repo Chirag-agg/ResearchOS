@@ -462,6 +462,26 @@ def test_sentence_splitting_keeps_abbreviations_and_trailing_citations():
     ]
 
 
+def test_citation_after_et_al_does_not_end_the_sentence():
+    from app.utils.text_ranking import split_sentences
+
+    text = "He et al. [1] [5] initialised the weights randomly. Zhang et al. [7] used a lower rate."
+    assert split_sentences(text) == [
+        "He et al. [1] [5] initialised the weights randomly.", "Zhang et al. [7] used a lower rate."
+    ]
+    assert AnswerSynthesizer._drop_repeated_sentences([("Q", text)]) == [("Q", text)]
+
+
+def test_section_keeps_its_direct_answer_even_when_an_earlier_section_said_it():
+    answer = "ResNet was introduced by Kaiming He and colleagues in 2015 [1]."
+    extra = "The paper appeared at the CVPR conference the following year [2]."
+    cleaned = AnswerSynthesizer._drop_repeated_sentences([
+        ("What is ResNet?", f"It is a deep network with shortcut connections [1]. {answer}"),
+        ("Who introduced ResNet?", f"{answer} {extra}"),
+    ])
+    assert cleaned[1] == ("Who introduced ResNet?", f"{answer} {extra}")
+
+
 def test_uncited_sentences_get_a_supporting_source_or_are_removed():
     sources = [
         (1, Passage(None, "u", "t", "Low interest rates and loose lending practices fueled the housing bubble.")),

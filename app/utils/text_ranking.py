@@ -142,6 +142,10 @@ def split_sentences(text: str) -> List[str]:
     parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
     sentences: List[str] = []
     for part in parts:
+        # "He et al. [1] used ..." is one sentence, so check this before looking at citations
+        if sentences and _ABBREVIATION_END.search(sentences[-1]):
+            sentences[-1] = f"{sentences[-1]} {part}"
+            continue
         # Citations written after the full stop ("... model quality. [3]") belong to that sentence
         leading = _LEADING_CITATIONS.match(part)
         if leading and sentences:
@@ -149,10 +153,7 @@ def split_sentences(text: str) -> List[str]:
             part = part[leading.end():].strip()
             if not part:
                 continue
-        if sentences and _ABBREVIATION_END.search(sentences[-1]):
-            sentences[-1] = f"{sentences[-1]} {part}"
-        else:
-            sentences.append(part)
+        sentences.append(part)
     return [s for s in sentences if s.strip()]
 
 
