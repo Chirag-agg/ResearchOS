@@ -156,7 +156,7 @@ class KnowledgeBuilderService:
             "prompt": prompt,
             "stream": False,
             "format": ollama_format(schema),
-            "options": ollama_options(max_tokens=2000),
+            "options": ollama_options(max_tokens=4096),
         }
 
         max_retries = 3

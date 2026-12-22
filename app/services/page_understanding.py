@@ -173,7 +173,7 @@ class PageUnderstandingService:
             "prompt": prompt,
             "stream": False,
             "format": ollama_format(schema),
-            "options": ollama_options(max_tokens=700),
+            "options": ollama_options(max_tokens=1400),
         }
 
         max_retries = 3

@@ -3,6 +3,7 @@ import datetime
 import logging
 import math
 import re
+import time
 import urllib.parse
 import uuid
 from collections import defaultdict
@@ -16,6 +17,7 @@ from app.services.connectors.base import BaseConnector
 from app.services.scraper import ScraperService
 from app.services.credibility import CredibilityService
 from app.models.fetched_page import FetchedPage
+from app.models.telemetry import TelemetryEventType
 from app.utils.deduplication import canonicalize_url, get_simhash, is_near_duplicate
 
 logger = logging.getLogger(__name__)
@@ -242,7 +244,9 @@ class RetrievalPipeline:
         ranked = self._diversify(ranked)
 
         # 5. Fetch with backfill
-        selected, fetched_pages = await self._fetch_with_backfill(ranked, fetch_k)
+        selected, fetched_pages = await self._fetch_with_backfill(
+            ranked, fetch_k, telemetry=telemetry, session_id=session_id
+        )
 
         selected_urls = {c.url for c in selected}
         for d in self.decisions:
@@ -587,7 +591,7 @@ class RetrievalPipeline:
         return merged
 
     async def _fetch_with_backfill(
-        self, ranked: List[SearchCandidate], fetch_k: int, max_passes: int = 3
+        self, ranked: List[SearchCandidate], fetch_k: int, max_passes: int = 3, telemetry=None, session_id=None
     ) -> tuple[List[SearchCandidate], List[FetchedPage]]:
         """
         Fetch the top fetch_k candidates. When some fail, fetch the next-best candidates
@@ -603,20 +607,44 @@ class RetrievalPipeline:
             batch = ranked[cursor:cursor + needed]
             cursor += len(batch)
             selected.extend(batch)
-            fetched.extend(await self._fetch_pages(batch))
+            fetched.extend(await self._fetch_pages(batch, telemetry, session_id))
         return selected, fetched
 
-    async def _fetch_pages(self, candidates: List[SearchCandidate]) -> List[FetchedPage]:
+    async def _fetch_pages(
+        self, candidates: List[SearchCandidate], telemetry=None, session_id=None
+    ) -> List[FetchedPage]:
         """Fetches the actual HTML content for the chosen candidates, a few tabs at a time."""
         semaphore = asyncio.Semaphore(max(1, settings.MAX_CONCURRENT_FETCHES))
+        report = telemetry is not None and session_id is not None
 
-        async def _bounded_fetch(url: str):
+        async def _bounded_fetch(candidate: SearchCandidate):
             async with semaphore:
-                return await self.scraper.fetch_and_extract(_fulltext_url(url))
+                started = time.perf_counter()
+                try:
+                    result = await self.scraper.fetch_and_extract(_fulltext_url(candidate.url))
+                except Exception as e:
+                    result = e
+                if report:
+                    # The same test decides below whether the page is kept
+                    usable = (
+                        len(getattr(result, "content", None) or "") >= MIN_CONTENT_CHARS
+                        or len((candidate.snippet or "").strip()) >= MIN_ABSTRACT_CHARS
+                    )
+                    await telemetry.track_url_event(
+                        session_id, TelemetryEventType.URL_FETCH_COMPLETED, candidate.url,
+                        message=f"{'Fetched' if usable else 'Could not read'}: {candidate.url}",
+                        duration_ms=round((time.perf_counter() - started) * 1000, 2),
+                        metadata={"fetch_status": "success" if usable else "failed"},
+                    )
+                return result
 
-        results = await asyncio.gather(
-            *(_bounded_fetch(c.url) for c in candidates), return_exceptions=True
-        )
+        if report:
+            for c in candidates:
+                await telemetry.track_url_event(
+                    session_id, TelemetryEventType.URL_QUEUED, c.url, message=f"Queued: {c.url}"
+                )
+
+        results = await asyncio.gather(*(_bounded_fetch(c) for c in candidates))
 
         fetched = []
         for candidate, res in zip(candidates, results):

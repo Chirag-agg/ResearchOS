@@ -3,7 +3,6 @@ import logging
 import time
 import asyncio
 import threading
-import re
 from typing import Any, Dict, List, Optional, Set
 from uuid import UUID
 
@@ -24,6 +23,7 @@ from app.models.telemetry import (
     LiveResearchStatus,
 )
 from app.repositories.telemetry import TelemetryRepository
+from app.services.live_progress import LiveProgress
 
 logger = logging.getLogger(__name__)
 
@@ -524,6 +524,16 @@ class TelemetryService:
                 else:
                     metrics.processed_pages += 1
 
+            # The iterative pipeline reports claim counts once per round
+            if event.event_type == TelemetryEventType.METRIC and event.metadata_json:
+                try:
+                    meta = json.loads(event.metadata_json)
+                except ValueError:
+                    meta = {}
+                if "claims_supported" in meta:
+                    metrics.total_claims += meta.get("claims_extracted", 0)
+                    metrics.validated_claims += meta["claims_supported"] + meta.get("claims_weak_support", 0)
+
             # Count chunk completion events for claim tracking
             if event.event_type == TelemetryEventType.CHUNK_PROCESSING_COMPLETED:
                 if event.metadata_json:
@@ -702,148 +712,33 @@ class TelemetryService:
     async def get_live_research_status(self, session_id: UUID) -> LiveResearchStatus:
         """Calculate and return a detailed real-time snapshot of the running research session."""
         events = await self.get_events(session_id)
-        
-        status = LiveResearchStatus(
-            session_id=session_id,
-            current_stage="session",
-            progress_percent=0.0,
-            pages_completed=0,
-            pages_total=0,
-            claims_extracted=0,
-            validated_claims=0,
-            current_url=None,
-            current_chunk=None,
-            total_chunks=None,
-            cpu_percent=0.0,
-            memory_mb=0.0,
-            llm_calls=0,
-            input_tokens=0,
-            output_tokens=0,
-            last_message=None,
-        )
-
-        if not events:
-            return status
-
-        # Latest event for stage, CPU, memory
-        latest_event = events[-1]
-        status.current_stage = latest_event.stage.value if hasattr(latest_event.stage, "value") else str(latest_event.stage)
-        status.cpu_percent = latest_event.cpu_percent or 0.0
-        status.memory_mb = latest_event.memory_mb or 0.0
-
-        # Most recent message
-        for event in reversed(events):
-            if event.message:
-                status.last_message = event.message
-                break
-
-        # Current URL is the most recent URL seen in any event
-        for event in reversed(events):
-            if event.url:
-                status.current_url = event.url
-                break
-
-        # Process events to count pages, claims, validations, llm calls, tokens
+        progress = LiveProgress()
         for event in events:
-            # Page totals and completions
-            if event.event_type == TelemetryEventType.URL_QUEUED:
-                status.pages_total += 1
-            elif event.event_type == TelemetryEventType.URL_FETCH_COMPLETED:
-                if event.metadata_json:
-                    try:
-                        meta = json.loads(event.metadata_json)
-                        if meta.get("fetch_status") == "success":
-                            status.pages_completed += 1
-                    except Exception:
-                        status.pages_completed += 1
-                else:
-                    status.pages_completed += 1
+            progress.apply(event)
 
-            # Claim extraction count
-            elif event.event_type == TelemetryEventType.CHUNK_PROCESSING_COMPLETED:
-                if event.metadata_json:
-                    try:
-                        meta = json.loads(event.metadata_json)
-                        status.claims_extracted += meta.get("claims_extracted", 0)
-                    except Exception:
-                        pass
-
-            # Validated claims count (count progress events in VALIDATION stage)
-            elif event.stage == TelemetryStage.VALIDATION and event.event_type == TelemetryEventType.PROGRESS:
-                status.validated_claims += 1
-
-            # LLM metrics
-            elif event.event_type == TelemetryEventType.LLM_CALL_COMPLETED:
-                status.llm_calls += 1
-                if event.tokens_input:
-                    status.input_tokens += event.tokens_input
-                if event.tokens_output:
-                    status.output_tokens += event.tokens_output
-
-        # Chunk progress (regex parse from latest chunk processing message)
-        chunk_events = [e for e in events if e.event_type in (TelemetryEventType.CHUNK_PROCESSING_STARTED, TelemetryEventType.CHUNK_PROCESSING_COMPLETED)]
-        if chunk_events:
-            latest_chunk = chunk_events[-1]
-            if latest_chunk.message:
-                match = re.search(r"Chunk (\d+)/(\d+)", latest_chunk.message)
-                if match:
-                    status.current_chunk = int(match.group(1))
-                    status.total_chunks = int(match.group(2))
-
-        # Extract page progress for CLAIM_EXTRACTION stage from progress messages
-        extraction_events = [e for e in events if e.stage == TelemetryStage.CLAIM_EXTRACTION and e.event_type == TelemetryEventType.PROGRESS]
-        current_extraction_page = 0
-        total_extraction_pages = 0
-        if extraction_events:
-            latest_ext = extraction_events[-1]
-            if latest_ext.message:
-                match = re.search(r"Page (\d+)/(\d+)", latest_ext.message)
-                if match:
-                    current_extraction_page = int(match.group(1))
-                    total_extraction_pages = int(match.group(2))
-
-        # Progress percentage based on stage
-        stage = latest_event.stage
-        if stage == TelemetryStage.QUERY_GENERATION:
-            status.progress_percent = 10.0
-        elif stage == TelemetryStage.SEARCH:
-            status.progress_percent = 20.0
-        elif stage == TelemetryStage.FETCH:
-            pct = 20.0
-            if status.pages_total > 0:
-                pct += (status.pages_completed / status.pages_total) * 30.0
-            status.progress_percent = round(pct, 1)
-        elif stage == TelemetryStage.CLAIM_EXTRACTION:
-            pct = 50.0
-            if total_extraction_pages > 0:
-                pct += (current_extraction_page / total_extraction_pages) * 30.0
-            status.progress_percent = round(pct, 1)
-        elif stage == TelemetryStage.VALIDATION:
-            pct = 80.0
-            if status.claims_extracted > 0:
-                pct += (status.validated_claims / status.claims_extracted) * 20.0
-            status.progress_percent = round(pct, 1)
-        elif stage == TelemetryStage.SESSION:
-            if latest_event.event_type == TelemetryEventType.COMPLETED:
-                status.progress_percent = 100.0
-            elif latest_event.event_type == TelemetryEventType.FAILED:
-                status.progress_percent = 100.0
-            else:
-                status.progress_percent = 0.0
-        else:
-            # Fallback or other stages (like knowledge building, gap discovery, planning, report gen)
-            if stage == TelemetryStage.KNOWLEDGE_BUILDING:
-                status.progress_percent = 90.0
-            elif stage == TelemetryStage.GAP_DISCOVERY:
-                status.progress_percent = 93.0
-            elif stage == TelemetryStage.PLANNING:
-                status.progress_percent = 95.0
-            elif stage == TelemetryStage.REPORT_GENERATION:
-                status.progress_percent = 98.0
-            else:
-                status.progress_percent = 100.0
-
-        return status
+        latest = events[-1] if events else None
+        llm_events = [e for e in events if e.event_type == TelemetryEventType.LLM_CALL_COMPLETED]
+        return LiveResearchStatus(
+            session_id=session_id,
+            state=progress.state,
+            current_stage=progress.stage.value,
+            progress_percent=progress.percent,
+            current_round=progress.current_round,
+            total_rounds=progress.total_rounds,
+            pages_completed=progress.pages_completed,
+            pages_total=progress.pages_total,
+            claims_extracted=progress.claims_extracted,
+            validated_claims=progress.validated_claims,
+            current_url=progress.current_url,
+            current_chunk=progress.current_chunk,
+            total_chunks=progress.total_chunks,
+            cpu_percent=(latest.cpu_percent or 0.0) if latest else 0.0,
+            memory_mb=(latest.memory_mb or 0.0) if latest else 0.0,
+            llm_calls=len(llm_events),
+            input_tokens=sum(e.tokens_input or 0 for e in llm_events),
+            output_tokens=sum(e.tokens_output or 0 for e in llm_events),
+            last_message=next((e.message for e in reversed(events) if e.message), None),
+        )
 
     def format_stream_payload(self, event: TelemetryEvent, progress_percent: float) -> dict:
         """Format a TelemetryEvent to the specified stream event dictionary payload."""

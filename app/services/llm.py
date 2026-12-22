@@ -18,6 +18,11 @@ class LLMError(Exception):
     pass
 
 
+class LLMOutputError(LLMError):
+    """The model replied, but the reply was empty or unusable. Worth retrying with varied sampling."""
+    pass
+
+
 class LLMService:
     """
     Service responsible for Ollama integration, handling prompt generation,
@@ -45,12 +50,27 @@ class LLMService:
             logger.warning(f"Ollama connection check failed at {self.api_url}: {e}")
             return False
 
-    async def plan_queries(self, question: str, adapted_instructions: str = None) -> ResearchIntentPlan:
+    async def plan_queries(
+        self, question: str, adapted_instructions: str = None, max_attempts: int = 3
+    ) -> ResearchIntentPlan:
         """
         Converts a research question into a structured ResearchIntentPlan using local Ollama.
+        An empty or malformed reply is retried, since a failed plan ends the whole research run.
         """
         if not question.strip():
             raise LLMError("Research question cannot be empty.")
+
+        for attempt in range(max_attempts):
+            try:
+                return await self._plan_queries_once(question, adapted_instructions, attempt)
+            except LLMOutputError as e:
+                if attempt == max_attempts - 1:
+                    raise
+                logger.warning(f"Query planning attempt {attempt + 1}/{max_attempts} failed, retrying: {e}")
+
+    async def _plan_queries_once(
+        self, question: str, adapted_instructions: Optional[str], attempt: int
+    ) -> ResearchIntentPlan:
 
         strategy_context = ""
         if adapted_instructions:
@@ -108,14 +128,14 @@ class LLMService:
         try:
             async with httpx.AsyncClient() as client:
                 logger.info(f"Sending prompt to Ollama model '{self.model_name}' at '{self.api_url}'")
-                response = await post_generate(client, f"{self.api_url}/api/generate", payload, 120.0, 0)
+                response = await post_generate(client, f"{self.api_url}/api/generate", payload, 120.0, attempt)
                 response.raise_for_status()
                 
                 data = response.json()
                 llm_response = data.get("response", "").strip()
                 
                 if not llm_response:
-                    raise LLMError("Ollama returned an empty response.")
+                    raise LLMOutputError("Ollama returned an empty response.")
                 
                 # Capture native Ollama metrics
                 self.last_llm_metrics.append(
@@ -157,11 +177,16 @@ class LLMService:
                     return ResearchIntentPlan(**plan_data)
                 except Exception as e:
                     logger.error(f"Failed to parse research plan JSON: {llm_response}")
-                    raise LLMError(f"Failed to parse Ollama JSON response: {e}")
+                    raise LLMOutputError(f"Failed to parse Ollama JSON response: {e}")
         except LLMError:
             raise
         except httpx.HTTPStatusError as e:
             logger.error(f"Ollama HTTP error: {e.response.status_code} - {e.response.text}")
+            if e.response.status_code == 404 and settings.LLM_BACKEND == "ollama":
+                raise LLMError(
+                    f"Model '{self.model_name}' is not installed in Ollama. "
+                    f"Run 'ollama pull {self.model_name}' or change LLM_MODEL in .env."
+                )
             raise LLMError(f"Ollama server returned HTTP error status: {e.response.status_code}")
         except httpx.RequestError as e:
             logger.error(f"Ollama connection error: {e}")
@@ -203,19 +228,24 @@ class LLMService:
             payload["format"] = "json"
         try:
             async with httpx.AsyncClient() as client:
-                response = await post_generate(client, f"{self.api_url}/api/generate", payload, timeout, 0)
-                response.raise_for_status()
-                data = response.json()
-                llm_response = data.get("response", "").strip()
-                self.last_llm_metrics.append(
-                    LLMCallMetrics.from_ollama_response(
-                        data,
-                        model_name=self.model_name,
-                        stage=stage,
-                        prompt_chars=len(prompt),
-                        response_chars=len(llm_response),
+                llm_response = ""
+                for attempt in range(2):  # an empty reply is retried once with varied sampling
+                    response = await post_generate(client, f"{self.api_url}/api/generate", payload, timeout, attempt)
+                    response.raise_for_status()
+                    data = response.json()
+                    llm_response = data.get("response", "").strip()
+                    self.last_llm_metrics.append(
+                        LLMCallMetrics.from_ollama_response(
+                            data,
+                            model_name=self.model_name,
+                            stage=stage,
+                            prompt_chars=len(prompt),
+                            response_chars=len(llm_response),
+                        )
                     )
-                )
+                    if llm_response:
+                        break
+                    logger.warning(f"Ollama returned an empty response for stage '{stage}' (attempt {attempt + 1}/2)")
                 return llm_response
         except Exception as e:
             logger.error(f"Ollama call failed: {e}")

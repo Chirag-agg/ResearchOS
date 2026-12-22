@@ -34,11 +34,12 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
   const [metrics, setMetrics] = useState<ResearchMetrics | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const eventsEndRef = useRef<HTMLDivElement>(null);
+  const eventsListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    // Scroll to bottom of events when new ones arrive
-    eventsEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    // Scroll the event list only; scrollIntoView would also drag the whole page down
+    const list = eventsListRef.current;
+    list?.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
   }, [events]);
 
   useEffect(() => {
@@ -164,8 +165,22 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
         </div>
         <div className="flex items-center gap-4 text-xs">
           <div className="flex items-center gap-1.5">
-            <div className="h-2 w-2 animate-pulse rounded-full bg-green-500" />
-            <span>Live Stream Connected</span>
+            {status.state === "running" ? (
+              <>
+                <div className="h-2 w-2 animate-pulse rounded-full bg-green-500" />
+                <span>Research running</span>
+              </>
+            ) : status.state === "failed" ? (
+              <>
+                <div className="h-2 w-2 rounded-full bg-red-500" />
+                <span className="text-red-300">Research failed</span>
+              </>
+            ) : (
+              <>
+                <div className="h-2 w-2 rounded-full bg-white/40" />
+                <span>Research finished</span>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -208,12 +223,14 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
             </div>
             <div className="flex flex-col gap-1 rounded-lg border border-white/10 bg-white/5 p-3">
               <span className="text-xs text-white/50">Round</span>
-              <span className="text-xl">{metrics?.question ? "Iterative" : "1"}</span>
+              <span className="text-xl">{status.current_round ?? "-"} / {status.total_rounds ?? "-"}</span>
             </div>
-            <div className="flex flex-col gap-1 rounded-lg border border-white/10 bg-white/5 p-3">
-              <span className="text-xs text-white/50">Chunks</span>
-              <span className="text-xl">{status.current_chunk ?? "-"} / {status.total_chunks ?? "-"}</span>
-            </div>
+            {status.total_chunks != null && (
+              <div className="flex flex-col gap-1 rounded-lg border border-white/10 bg-white/5 p-3">
+                <span className="text-xs text-white/50">Chunks</span>
+                <span className="text-xl">{status.current_chunk ?? "-"} / {status.total_chunks}</span>
+              </div>
+            )}
           </div>
 
           <div className="mt-4 flex flex-col gap-1">
@@ -228,7 +245,7 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
         {/* Right Column: Timeline */}
         <div className="glass-card flex h-[400px] flex-col gap-4 p-6 lg:col-span-7">
           <h3 className="text-sm font-semibold uppercase tracking-wider text-white/50">Live Events</h3>
-          <div className="flex-1 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-white/10">
+          <div ref={eventsListRef} className="flex-1 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-white/10">
             <div className="flex flex-col gap-2">
               {events.map((evt, idx) => (
                 <div key={evt.id || idx} className="flex gap-4 text-xs border-l-2 border-white/10 pl-3 py-1 hover:border-primary/50 transition-colors">
@@ -242,7 +259,6 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
                   </div>
                 </div>
               ))}
-              <div ref={eventsEndRef} />
             </div>
           </div>
         </div>

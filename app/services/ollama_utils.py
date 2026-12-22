@@ -54,6 +54,10 @@ async def post_generate(client, url: str, payload: Dict[str, Any], timeout, atte
     import httpx
 
     _warn_if_prompt_overflows(payload)
+    if settings.LLM_BACKEND == "ollama":
+        # Thinking models (qwen3, deepseek-r1...) otherwise write everything to a separate "thinking"
+        # field and return an empty "response". Models without thinking accept the flag too.
+        payload = {"think": False, **payload}
     seconds = getattr(timeout, "read", None) or (timeout if isinstance(timeout, (int, float)) else 180.0)
     deadline = float(seconds) + 15.0
     for inner in range(2):

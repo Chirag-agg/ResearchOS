@@ -1,7 +1,6 @@
 import logging
 import asyncio
 import json
-import re
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -13,9 +12,8 @@ from app.models.telemetry import (
     ResearchLiveStatus,
     DebugReport,
     LiveResearchStatus,
-    TelemetryEventType,
-    TelemetryStage,
 )
+from app.services.live_progress import LiveProgress
 from app.services.telemetry import TelemetryService
 
 logger = logging.getLogger(__name__)
@@ -143,91 +141,22 @@ async def stream_research_telemetry(
     async def event_generator():
         q = await telemetry.broadcaster.subscribe(session_id)
         
-        # Local progress counters to avoid DB lock/deadlock during streaming
-        pages_total = 0
-        pages_completed = 0
-        claims_extracted = 0
-        validated_claims = 0
-        current_extraction_page = 0
-        total_extraction_pages = 0
-
         try:
+            # Catch up on what happened before this client connected (or while it reconnected).
+            # Events that also arrive through the queue are ignored the second time.
+            progress = LiveProgress()
+            for past_event in await telemetry.get_events(session_id):
+                progress.apply(past_event)
+
             while True:
                 # Wait for next event broadcasted for this session
                 event = await q.get()
                 
-                # Update local progress counters from event data
-                if event.event_type == TelemetryEventType.URL_QUEUED:
-                    pages_total += 1
-                elif event.event_type == TelemetryEventType.URL_FETCH_COMPLETED:
-                    if event.metadata_json:
-                        try:
-                            meta = json.loads(event.metadata_json)
-                            if meta.get("fetch_status") == "success":
-                                pages_completed += 1
-                        except Exception:
-                            pages_completed += 1
-                    else:
-                        pages_completed += 1
-                elif event.event_type == TelemetryEventType.CHUNK_PROCESSING_COMPLETED:
-                    if event.metadata_json:
-                        try:
-                            meta = json.loads(event.metadata_json)
-                            claims_extracted += meta.get("claims_extracted", 0)
-                        except Exception:
-                            pass
-                elif event.stage == TelemetryStage.VALIDATION and event.event_type == TelemetryEventType.PROGRESS:
-                    validated_claims += 1
-                elif event.stage == TelemetryStage.CLAIM_EXTRACTION and event.event_type == TelemetryEventType.PROGRESS:
-                    if event.message:
-                        match = re.search(r"Page (\d+)/(\d+)", event.message)
-                        if match:
-                            current_extraction_page = int(match.group(1))
-                            total_extraction_pages = int(match.group(2))
+                progress.apply(event)
 
-                # Calculate progress percent locally
-                progress_percent = 0.0
-                stage = event.stage
-                if stage == TelemetryStage.QUERY_GENERATION:
-                    progress_percent = 10.0
-                elif stage == TelemetryStage.SEARCH:
-                    progress_percent = 20.0
-                elif stage == TelemetryStage.FETCH:
-                    pct = 20.0
-                    if pages_total > 0:
-                        pct += (pages_completed / pages_total) * 30.0
-                    progress_percent = round(pct, 1)
-                elif stage == TelemetryStage.CLAIM_EXTRACTION:
-                    pct = 50.0
-                    if total_extraction_pages > 0:
-                        pct += (current_extraction_page / total_extraction_pages) * 30.0
-                    progress_percent = round(pct, 1)
-                elif stage == TelemetryStage.VALIDATION:
-                    pct = 80.0
-                    if claims_extracted > 0:
-                        pct += (validated_claims / claims_extracted) * 20.0
-                    progress_percent = round(pct, 1)
-                elif stage == TelemetryStage.SESSION:
-                    if event.event_type == TelemetryEventType.COMPLETED:
-                        progress_percent = 100.0
-                    elif event.event_type == TelemetryEventType.FAILED:
-                        progress_percent = 100.0
-                    else:
-                        progress_percent = 0.0
-                else:
-                    if stage == TelemetryStage.KNOWLEDGE_BUILDING:
-                        progress_percent = 90.0
-                    elif stage == TelemetryStage.GAP_DISCOVERY:
-                        progress_percent = 93.0
-                    elif stage == TelemetryStage.PLANNING:
-                        progress_percent = 95.0
-                    elif stage == TelemetryStage.REPORT_GENERATION:
-                        progress_percent = 98.0
-                    else:
-                        progress_percent = 100.0
-                
                 # Format payload
-                payload = telemetry.format_stream_payload(event, progress_percent)
+                payload = telemetry.format_stream_payload(event, progress.percent)
+                payload["stage"] = progress.stage.value
                 
                 yield f"data: {json.dumps(payload)}\n\n"
                 

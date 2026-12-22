@@ -80,6 +80,9 @@ export interface LiveResearchStatus {
   pages_total: number;
   claims_extracted: number;
   validated_claims: number;
+  state: "running" | "completed" | "failed";
+  current_round?: number | null;
+  total_rounds?: number | null;
   current_url?: string | null;
   current_chunk?: number | null;
   total_chunks?: number | null;

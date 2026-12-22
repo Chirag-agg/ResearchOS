@@ -227,6 +227,10 @@ class LiveResearchStatus(BaseModel):
     pages_total: int
     claims_extracted: int
     validated_claims: int
+    # "running", "completed" or "failed"
+    state: str = "running"
+    current_round: Optional[int] = None
+    total_rounds: Optional[int] = None
     current_url: Optional[str] = None
     current_chunk: Optional[int] = None
     total_chunks: Optional[int] = None

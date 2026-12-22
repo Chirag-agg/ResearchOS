@@ -52,6 +52,7 @@ async def plan_research(
     """
     # Create a lightweight session to track this operation
     session = await session_repo.create_session(question=payload.question)
+    await session_repo.update_status(session.id, SessionStatus.RUNNING)
     await event_bus.publish(
         EventType.SESSION_CREATED, session.id,
         {"question": payload.question},
@@ -69,6 +70,7 @@ async def plan_research(
             EventType.QUERY_GENERATION_COMPLETED, session.id,
             {"query_count": len(queries), "queries": queries},
         )
+        await session_repo.update_status(session.id, SessionStatus.COMPLETED)
         await event_bus.publish(
             EventType.SESSION_COMPLETED, session.id,
             {"result": "query_generation_only"},
@@ -77,6 +79,7 @@ async def plan_research(
         return ResearchQueries(queries=queries)
 
     except LLMError as e:
+        await session_repo.update_status(session.id, SessionStatus.FAILED)
         await event_bus.publish(
             EventType.SESSION_FAILED, session.id,
             {"error": str(e), "phase": "query_generation"},
@@ -86,6 +89,7 @@ async def plan_research(
             detail=str(e)
         )
     except Exception as e:
+        await session_repo.update_status(session.id, SessionStatus.FAILED)
         await event_bus.publish(
             EventType.SESSION_FAILED, session.id,
             {"error": str(e), "phase": "query_generation"},

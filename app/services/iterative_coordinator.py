@@ -712,15 +712,32 @@ class IterativeResearchCoordinator:
                 research_round=round_idx,
             )
 
+        pages_done = 0
+
         async def _extract(page: FetchedPage):
-            async with llm_slots:
-                return await self.claim_extractor.extract_claims(
-                    page_content=page.content,
-                    source_url=page.url,
-                    research_question=question,
-                    max_chunks=settings.CLAIM_CHUNKS_PER_PAGE,
-                    focus=self._focus_text(question),
-                )
+            nonlocal pages_done
+            found: List[Any] = []
+            try:
+                async with llm_slots:
+                    found = await self.claim_extractor.extract_claims(
+                        page_content=page.content,
+                        source_url=page.url,
+                        research_question=question,
+                        max_chunks=settings.CLAIM_CHUNKS_PER_PAGE,
+                        focus=self._focus_text(question),
+                    )
+                return found
+            finally:
+                pages_done += 1
+                if self.telemetry:
+                    await self.telemetry.track_progress(
+                        session_id, TelemetryStage.CLAIM_EXTRACTION,
+                        message=f"Page {pages_done}/{len(pages)}: {len(found)} claims found",
+                        research_round=round_idx,
+                        url=page.url,
+                        page_id=str(page.id),
+                        metadata={"claims_found": len(found)},
+                    )
 
         extraction_results = await asyncio.gather(*(_extract(p) for p in pages), return_exceptions=True)
 
