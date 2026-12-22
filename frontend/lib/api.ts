@@ -11,6 +11,7 @@ import type {
   ResearchSourcesResponse,
 } from "@/types/workspace";
 import type { ReasoningResponse } from "@/types/reasoning";
+import type { MentionDepth, MentionResults, MentionSearch } from "@/types/mentions";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const REQUEST_TIMEOUT_MS = 120_000;
@@ -270,4 +271,53 @@ export async function getResearchAnswer(sessionId: string): Promise<ResearchAnsw
   }
 
   return (await parseJsonResponse(response)) as ResearchAnswer;
+}
+
+async function mentionsRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${getApiBaseUrl()}/api/v1/mentions${path}`, {
+      ...init,
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+    });
+  } catch {
+    throw new ApiError(
+      "Unable to reach the backend. Make sure the API server is running.",
+      undefined,
+      "offline"
+    );
+  }
+
+  const data = await parseJsonResponse(response);
+  if (!response.ok) {
+    throw new ApiError(
+      extractErrorMessage(data, `Request failed with status ${response.status}.`),
+      response.status
+    );
+  }
+  return data as T;
+}
+
+export function startMentionSearch(payload: {
+  term: string;
+  aliases: string[];
+  depth: MentionDepth;
+}): Promise<MentionSearch> {
+  return mentionsRequest("", { method: "POST", body: JSON.stringify(payload) });
+}
+
+export function listMentionSearches(): Promise<MentionSearch[]> {
+  return mentionsRequest("");
+}
+
+export function getMentionResults(searchId: string): Promise<MentionResults> {
+  return mentionsRequest(`/${searchId}`);
+}
+
+export function stopMentionSearch(searchId: string): Promise<MentionSearch> {
+  return mentionsRequest(`/${searchId}/stop`, { method: "POST" });
+}
+
+export function getMentionExportUrl(searchId: string): string {
+  return `${getApiBaseUrl()}/api/v1/mentions/${searchId}/export.csv`;
 }

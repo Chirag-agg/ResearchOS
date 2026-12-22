@@ -18,6 +18,7 @@ from app.models.followup import FollowupQuery
 from app.models.strategy import ResearchStrategyMemory
 from app.models.telemetry import TelemetryEvent
 from app.models.answer import ResearchAnswer
+from app.models.mention import Mention, MentionSearch
 
 # SQLite requires check_same_thread=False when sharing connections across threads (default FastAPI behavior)
 is_sqlite = settings.DATABASE_URL.startswith("sqlite")

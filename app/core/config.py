@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     SEARXNG_MAX_CONCURRENT: int = 4
     # Results kept from each connector per query
     RESULTS_PER_QUERY: int = 20
+    # Extra engines used only by the "find every mention" search, on top of the general ones. They are off
+    # in SearXNG by default; each has its own index, so together they reach sites the big engines miss.
+    MENTION_EXTRA_ENGINES: str = "mwmbl,yandex,boardreader,fynd,brave,wiby,naver"
     # Direct API connectors. Off by default: SearXNG's science category already queries arXiv and
     # Semantic Scholar (plus OpenAlex, Crossref, PubMed), and the direct APIs are slow and rate-limited.
     ENABLE_ARXIV: bool = False

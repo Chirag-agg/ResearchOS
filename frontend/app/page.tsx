@@ -1,4 +1,5 @@
-import { Microscope } from "lucide-react";
+import Link from "next/link";
+import { Globe, Microscope } from "lucide-react";
 import { ResearchForm } from "@/components/research/ResearchForm";
 import { GradientBackground } from "@/components/layout/GradientBackground";
 
@@ -29,6 +30,16 @@ export default function HomePage() {
           <section className="glass-card p-6 sm:p-8">
             <ResearchForm />
           </section>
+
+          <p className="text-center text-sm text-muted-foreground">
+            <Link
+              href="/mentions"
+              className="inline-flex items-center gap-2 underline-offset-4 hover:text-foreground hover:underline"
+            >
+              <Globe className="h-4 w-4" />
+              Find every website that mentions something
+            </Link>
+          </p>
         </div>
       </main>
     </GradientBackground>

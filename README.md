@@ -179,6 +179,15 @@ npm run dev
 
 Set `NEXT_PUBLIC_API_URL` in `frontend/.env.local` if the API is not on `http://localhost:8000`. The session page opens on live progress and switches to the **Answer** tab when the answer is ready.
 
+### Find every mention
+
+`/mentions` in the web UI (linked from the home page) lists the websites that mention a name or phrase. It is separate from research and needs only SearXNG, not a language model. It runs many variations of the search (topics, languages, site types, and words often seen next to the term), follows each one several result pages deep, and opens up to 5 pages per site to check that the term is there. Results show the matching passage and can be downloaded as CSV.
+
+- **Confirmed** means a page was opened and contains the term. **In search preview only** means the page could not be read, needs JavaScript, or was past the 5-page limit, but the search engine's preview shows the term.
+- It stops when new searches stop finding new sites, or at the limit for the chosen depth: 40, 250 or 1,000 result pages.
+- It cannot list every website. Engines cap their results, much of the web is not indexed, and engines block clients that search a lot; the page says which ones had problems. If it ends because engines stopped returning results, wait a few hours and try again.
+- `MENTION_EXTRA_ENGINES` lists extra SearXNG engines used only here. Your search term is sent to each of them, including Yandex and Naver; remove any you do not want.
+
 API docs are at `/docs` while the server runs. The main endpoints:
 
 | Endpoint | Purpose |
@@ -190,6 +199,10 @@ API docs are at `/docs` while the server runs. The main endpoints:
 | `GET /api/v1/research/{session_id}/knowledge` | Knowledge graph |
 | `GET /api/v1/research/{session_id}/timeline` | Every pipeline event |
 | `POST /api/v1/research/run-iterative` | Run synchronously and return the result (for scripts) |
+| `POST /api/v1/mentions` | Start a mention search. Body: `{"term": "...", "aliases": [], "depth": "deep"}` |
+| `GET /api/v1/mentions/{id}` | Progress and the sites found so far |
+| `POST /api/v1/mentions/{id}/stop` | Stop a mention search and keep its results |
+| `GET /api/v1/mentions/{id}/export.csv` | Every page found, as CSV |
 
 When the server starts, it marks sessions that were still running when it last stopped as failed.
 
@@ -243,6 +256,7 @@ app/
     ├── iterative_coordinator.py  the research loop
     ├── llm.py                    planning and generic generation (Ollama)
     ├── retrieval_pipeline.py     search, ranking, reranking and fetching
+    ├── mention_finder.py         finds the sites that mention a term
     ├── connectors/               SearXNG, arXiv, Semantic Scholar
     ├── scraper.py                Playwright + Trafilatura, PDFs via pypdf
     ├── claim_extractor.py        claims with verbatim evidence

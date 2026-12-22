@@ -16,6 +16,7 @@ from app.events.bus import EventBus
 from app.events.logger import EventLogger
 from app.services.telemetry import TelemetryService
 from app.repositories.session import SessionRepository
+from app.repositories.mention import MentionRepository
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,7 @@ async def lifespan(app: FastAPI):
     # Sessions still RUNNING were cut off when the previous server process stopped
     async with async_session_maker() as session:
         interrupted = await SessionRepository(session).fail_interrupted_sessions()
+        await MentionRepository(session).fail_interrupted_searches()
     if interrupted:
         logger.warning("Marked %d interrupted research session(s) as FAILED", interrupted)
 
