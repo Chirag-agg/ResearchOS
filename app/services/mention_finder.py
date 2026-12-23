@@ -14,11 +14,9 @@ The search ends when new queries stop turning up new sites, or when its budget r
 import asyncio
 import io
 import itertools
-import ipaddress
 import json
 import logging
 import re
-import socket
 import time
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
@@ -29,6 +27,7 @@ import httpx
 
 from app.models.mention import MentionStatus
 from app.services.mention_sources import SOURCES
+from app.services.net_guard import public_transport
 from app.services.scraper import ScraperService
 
 logger = logging.getLogger(__name__)
@@ -209,20 +208,6 @@ def build_queries(names: Sequence[str]) -> List[Query]:
     return list(dict.fromkeys(queries))
 
 
-async def _refuse_private_hosts(request: httpx.Request) -> None:
-    """
-    Search results decide which addresses are opened, so never let one (or a redirect) point at this
-    computer or the local network.
-    """
-    host = request.url.host
-    if request.url.scheme not in ("http", "https"):
-        raise httpx.UnsupportedProtocol(f"Refusing {request.url.scheme} link")
-    infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    for info in infos:
-        if not ipaddress.ip_address(info[4][0].split("%")[0]).is_global:
-            raise httpx.ConnectError(f"Refusing non-public address for {host}")
-
-
 def _read_html(data: bytes, encoding: Optional[str], base_url: str) -> Tuple[str, List[Tuple[str, str]]]:
     """Visible text, and the page's links to other addresses."""
     from lxml import html as lxml_html
@@ -273,9 +258,7 @@ class PageChecker:
             max_redirects=5,
             timeout=httpx.Timeout(12.0, connect=6.0),
             headers={"User-Agent": USER_AGENT, "Accept-Language": "*"},
-            # A test transport never touches the network, so there is nothing to protect
-            event_hooks={"request": [] if transport else [_refuse_private_hosts]},
-            transport=transport,
+            transport=transport or public_transport(),
         )
 
     async def close(self) -> None:
@@ -370,7 +353,8 @@ class MentionFinder:
         self._search_interval, self._next_search_at = search_interval, 0.0
         self._search_client = httpx.AsyncClient(timeout=25.0, transport=search_transport)
         self._checker = PageChecker(self.matcher, transport=page_transport)
-        self._source_client = httpx.AsyncClient(timeout=25.0, follow_redirects=True, transport=source_transport,
+        self._source_client = httpx.AsyncClient(timeout=25.0, follow_redirects=True,
+                                                transport=source_transport or public_transport(),
                                                 headers={"User-Agent": USER_AGENT})
         self._stop_requested = False
         self._links: asyncio.PriorityQueue = asyncio.PriorityQueue()

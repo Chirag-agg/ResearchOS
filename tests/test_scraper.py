@@ -362,14 +362,14 @@ async def test_concurrent_fetches_wait_for_browser_launch():
 
     async def slow_start(self):
         await _asyncio.sleep(0.3)
-        self._context = MagicMock()
+        self._browser = MagicMock()
 
     async def fake_fetch(self, url):
-        assert self._context is not None, "fetch ran before the browser was ready"
+        assert self._browser is not None, "fetch ran before the browser was ready"
         return ("Title", f"<html>{url}</html>")
 
     async def noop_stop(self):
-        self._context = None
+        self._browser = None
 
     with patch.object(BrowserManager, "_start_playwright", slow_start), \
          patch.object(BrowserManager, "_do_fetch", fake_fetch), \

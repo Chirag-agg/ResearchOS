@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import urlparse, urlunparse, parse_qs, urlencode
 
-from playwright.async_api import async_playwright, Browser, BrowserContext
+from playwright.async_api import async_playwright, Browser
+
+from app.services.net_guard import PublicOnlyProxy, public_transport
 
 logger = logging.getLogger(__name__)
 # pypdf logs every odd font in every PDF
@@ -52,7 +54,7 @@ class ScraperError(Exception):
 
 class BrowserManager:
     """
-    Manages a single shared Chromium browser instance with a reusable context.
+    Manages a single shared Chromium browser instance, with a separate context for each page.
     Runs Playwright in a dedicated background thread with its own event loop
     to prevent Windows SelectorEventLoop subprocess issues under Uvicorn.
     """
@@ -61,7 +63,7 @@ class BrowserManager:
         self._timeout_ms = timeout_ms
         self._playwright = None
         self._browser: Optional[Browser] = None
-        self._context: Optional[BrowserContext] = None
+        self._proxy: Optional[PublicOnlyProxy] = None
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
@@ -101,36 +103,33 @@ class BrowserManager:
 
     async def _start_playwright(self):
         logger.info("Launching shared Chromium browser instance in background thread...")
+        self._proxy = PublicOnlyProxy()
+        proxy_url = await self._proxy.start()
         self._playwright = await async_playwright().start()
         self._browser = await self._playwright.chromium.launch(
             headless=True,
+            # Chromium skips the proxy for this machine's own addresses unless told not to
+            proxy={"server": proxy_url, "bypass": "<-loopback>"},
             args=[
+                # WebRTC would otherwise connect around the proxy
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--disable-gpu",
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
             ]
         )
-        self._context = await self._browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/125.0.0.0 Safari/537.36"
-            ),
-            java_script_enabled=True,
-            ignore_https_errors=True,
-        )
         logger.info("Chromium browser ready.")
 
     async def _stop_playwright(self):
-        if self._context:
-            await self._context.close()
-            self._context = None
         if self._browser:
             await self._browser.close()
             self._browser = None
         if self._playwright:
             await self._playwright.stop()
             self._playwright = None
+        if self._proxy:
+            await self._proxy.stop()
+            self._proxy = None
         logger.info("Chromium browser shut down.")
 
     async def start(self) -> None:
@@ -164,8 +163,21 @@ class BrowserManager:
 
     async def _do_fetch(self, url: str) -> tuple[Optional[str], str]:
         """Internal coroutine that runs on the background loop."""
-        page = await self._context.new_page()
+        if not url.lower().startswith(("http://", "https://")):
+            raise ScraperError("Only http and https pages can be opened")
+        # A context of its own, because Chromium shares 32 proxied connections between all pages of
+        # one context and closes some that are about to be used once they run out
+        context = await self._browser.new_context(
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/125.0.0.0 Safari/537.36"
+            ),
+            java_script_enabled=True,
+            ignore_https_errors=True,
+        )
         try:
+            page = await context.new_page()
             await page.goto(
                 url,
                 wait_until="domcontentloaded",
@@ -176,7 +188,7 @@ class BrowserManager:
             return title, raw_html
         finally:
             try:
-                await page.close()
+                await context.close()
             except Exception:
                 pass
 
@@ -309,7 +321,9 @@ class ScraperService:
 
             timeout = httpx.Timeout(self._browser_manager.timeout_ms / 1000)
             headers = {"User-Agent": "Mozilla/5.0 (compatible; ResearchOS/1.0)"}
-            async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
+            async with httpx.AsyncClient(
+                follow_redirects=True, headers=headers, transport=public_transport()
+            ) as client:
                 response = await client.get(url, timeout=timeout)
                 response.raise_for_status()
                 data = response.content

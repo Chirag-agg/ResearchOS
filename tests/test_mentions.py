@@ -10,7 +10,7 @@ from app.repositories.mention import MentionRepository
 from app.services import mention_finder, mention_sources
 from app.services.mention_meaning import MeaningChecker, MeaningError, SitePassage, check_meanings
 from app.services.mention_finder import (
-    FoundPage, MentionFinder, PageChecker, TermMatcher, _read_html, _refuse_private_hosts, build_queries, site_of,
+    FoundPage, MentionFinder, PageChecker, TermMatcher, _read_html, build_queries, site_of,
     url_key,
 )
 
@@ -75,12 +75,6 @@ def test_query_plan_has_no_duplicates_and_covers_aliases():
     queries = build_queries(["ResNet", "residual network"])
     assert len(queries) == len(set(queries))
     assert any(q.text == '"residual network"' for q in queries)
-
-
-@pytest.mark.parametrize("url", ["http://127.0.0.1:8000/", "http://192.168.1.1/", "http://[::1]/", "http://169.254.169.254/"])
-async def test_private_addresses_are_refused(url):
-    with pytest.raises(httpx.ConnectError):
-        await _refuse_private_hosts(httpx.Request("GET", url))
 
 
 async def test_page_check_outcomes():
