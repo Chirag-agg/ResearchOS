@@ -753,6 +753,7 @@ class TelemetryService:
             "stage": event.stage.value if hasattr(event.stage, "value") else str(event.stage),
             "event_type": event.event_type.value if hasattr(event.event_type, "value") else str(event.event_type),
             "message": event.message or "",
+            "url": event.url,
             "progress_percent": progress_percent,
             "cpu_percent": event.cpu_percent or 0.0,
             "memory_mb": event.memory_mb or 0.0,

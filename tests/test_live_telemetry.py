@@ -172,6 +172,23 @@ async def test_live_snapshot_endpoint(client, telemetry_service):
     assert data["progress_percent"] == 10.0
 
 
+async def test_stream_says_which_page_an_event_is_about(client, telemetry_service):
+    """The progress screen lists pages as they are opened, which it can only do with their address."""
+    session_id = uuid4()
+    app.state.telemetry_service.broadcaster = telemetry_service.broadcaster
+
+    async def open_page():
+        await asyncio.sleep(0.1)
+        await telemetry_service.track_url_event(
+            session_id, TelemetryEventType.URL_FETCH_COMPLETED, "https://a.com/x", message="Fetched: https://a.com/x")
+
+    task = asyncio.create_task(open_page())
+    async with client.stream("GET", f"/api/v1/research/{session_id}/stream?once=true") as response:
+        lines = [line async for line in response.aiter_lines() if line.startswith("data: ")]
+    await task
+    assert json.loads(lines[0][6:])["url"] == "https://a.com/x"
+
+
 async def test_sse_streaming_endpoint(client, telemetry_service):
     """Test the GET /api/v1/research/{session_id}/stream Server-Sent Events endpoint."""
     session_id = uuid4()

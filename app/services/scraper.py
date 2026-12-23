@@ -26,6 +26,23 @@ _TRACKING_PARAMS = {
 }
 
 
+# What sites show instead of the page when they refuse a visit. Only short pages are checked, so an
+# article about one of these is not mistaken for it.
+_REFUSAL_RE = re.compile(
+    r"access denied|403 (?:forbidden|error)|error 403|403:|request blocked|problem providing the content you requested"
+    r"|security (?:service|verification|check)|verify (?:that )?you(?:'|\u2019)?(?: a)?re (?:a )?human|not a robot"
+    r"|(?:using|an) automated script|unusual traffic|checking your browser|enable javascript and cookies"
+    r"|doi not found|page not found|page you requested (?:cannot|could not) be|request could not be satisfied",
+    re.I,
+)
+REFUSAL_MAX_CHARS = 1000
+
+
+def is_refusal(text: str) -> bool:
+    """Whether the text is an error or security screen rather than the page that was asked for."""
+    return len(text) <= REFUSAL_MAX_CHARS and bool(_REFUSAL_RE.search(text))
+
+
 @dataclass
 class PageContent:
     """
@@ -261,6 +278,9 @@ class ScraperService:
 
             # Extract clean text with Trafilatura (CPU-bound; keep it off the event loop)
             content, metadata = await asyncio.to_thread(self._extract_content, raw_html, url)
+
+            if is_refusal(content):
+                raise ScraperError("The site refused the visit: " + " ".join(content.split())[:120])
 
             # Compute derived fields
             content_hash = self._compute_hash(content)

@@ -983,7 +983,9 @@ class IterativeResearchCoordinator:
         except Exception as e:
             logger.warning(f"Knowledge graph update failed in round {round_idx}; keeping previous graph: {e}")
             if self.telemetry and t_kb:
-                await self.telemetry.track_failed(session_id, TelemetryStage.KNOWLEDGE_BUILDING, t_kb, str(e), research_round=round_idx)
+                await self.telemetry.track_failed(session_id, TelemetryStage.KNOWLEDGE_BUILDING, t_kb,
+                    # The full error, which can hold the model's whole reply, is in the server log
+                    str(e).split(" Raw: ")[0][:300], research_round=round_idx)
             nodes = await self.knowledge_repo.get_nodes_by_session(session_id)
             edges = await self.knowledge_repo.get_edges_by_session(session_id)
             return nodes, edges

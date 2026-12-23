@@ -41,6 +41,7 @@ interface StreamEvent {
   stage: string;
   event_type: string;
   message: string;
+  url?: string | null;
   progress_percent: number;
   cpu_percent: number;
   memory_mb: number;
@@ -134,6 +135,7 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
                 stage: data.stage,
                 event_type: data.event_type,
                 message: data.message,
+                url: data.url,
                 metadata_json: JSON.stringify(data.metadata),
               } as TelemetryEventRead,
             ];
@@ -266,7 +268,7 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
                 <time className="tabular-nums text-ink-soft">
                   {parseTime(event.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}
                 </time>
-                <span className="break-words">{event.message}</span>
+                <span className="line-clamp-4 break-words">{event.message}</span>
               </li>
             ))}
           </ol>
