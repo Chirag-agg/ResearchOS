@@ -11,7 +11,7 @@ interface SourceListProps {
 
 export function SourceList({ sources, selectedSourceId, onSelectSource }: SourceListProps) {
     return (
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-0.5">
             {sources.map((source) => (
                 <SourceCard
                     key={source.page_id}

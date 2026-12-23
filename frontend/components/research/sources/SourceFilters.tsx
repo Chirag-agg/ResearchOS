@@ -39,8 +39,8 @@ export function SourceFilters({ value, onChange }: SourceFiltersProps) {
                         className={cn(
                             "rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
                             active
-                                ? "border-primary/60 bg-primary/15 text-white"
-                                : "border-white/10 bg-white/5 text-white/70 hover:border-white/20 hover:bg-white/10"
+                                ? "border-primary/60 bg-primary/15 text-ink"
+                                : "border-line bg-surface text-ink hover:border-line hover:bg-surface"
                         )}
                     >
                         {filter.label}

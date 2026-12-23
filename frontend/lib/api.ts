@@ -5,6 +5,7 @@ import type {
   TelemetryEventRead,
   ResearchMetrics,
   ResearchAnswer,
+  ResearchSession,
 } from "@/types/research";
 import type {
   KnowledgeGraphResponse,
@@ -301,6 +302,8 @@ async function mentionsRequest<T>(path: string, init?: RequestInit): Promise<T> 
 export function startMentionSearch(payload: {
   term: string;
   aliases: string[];
+  about: string;
+  check_meaning: boolean;
   depth: MentionDepth;
 }): Promise<MentionSearch> {
   return mentionsRequest("", { method: "POST", body: JSON.stringify(payload) });
@@ -320,4 +323,21 @@ export function stopMentionSearch(searchId: string): Promise<MentionSearch> {
 
 export function getMentionExportUrl(searchId: string): string {
   return `${getApiBaseUrl()}/api/v1/mentions/${searchId}/export.csv`;
+}
+
+async function getJson<T>(path: string): Promise<T> {
+  const response = await fetch(`${getApiBaseUrl()}/api/v1${path}`, { headers: { Accept: "application/json" } });
+  const data = await parseJsonResponse(response);
+  if (!response.ok) {
+    throw new ApiError(extractErrorMessage(data, `Request failed with status ${response.status}.`), response.status);
+  }
+  return data as T;
+}
+
+export function listResearchSessions(): Promise<ResearchSession[]> {
+  return getJson("/sessions");
+}
+
+export function getResearchSession(sessionId: string): Promise<ResearchSession> {
+  return getJson(`/sessions/${sessionId}`);
 }

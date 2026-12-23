@@ -63,24 +63,24 @@ interface DetailEvidence {
 }
 
 const NODE_STYLES: Record<KnowledgeNodeType, { border: string; background: string; glow: string }> = {
-    Concept: { border: "border-sky-400/30", background: "bg-sky-500/15", glow: "shadow-sky-500/20" },
-    Person: { border: "border-violet-400/30", background: "bg-violet-500/15", glow: "shadow-violet-500/20" },
-    Organization: { border: "border-emerald-400/30", background: "bg-emerald-500/15", glow: "shadow-emerald-500/20" },
-    Technology: { border: "border-cyan-400/30", background: "bg-cyan-500/15", glow: "shadow-cyan-500/20" },
-    Paper: { border: "border-fuchsia-400/30", background: "bg-fuchsia-500/15", glow: "shadow-fuchsia-500/20" },
-    Method: { border: "border-amber-400/30", background: "bg-amber-500/15", glow: "shadow-amber-500/20" },
-    Dataset: { border: "border-orange-400/30", background: "bg-orange-500/15", glow: "shadow-orange-500/20" },
-    Benchmark: { border: "border-rose-400/30", background: "bg-rose-500/15", glow: "shadow-rose-500/20" },
+    Concept: { border: "border-line", background: "bg-surface", glow: "" },
+    Person: { border: "border-line", background: "bg-surface", glow: "" },
+    Organization: { border: "border-line", background: "bg-confirmed-wash", glow: "" },
+    Technology: { border: "border-line", background: "bg-surface", glow: "" },
+    Paper: { border: "border-line", background: "bg-surface", glow: "" },
+    Method: { border: "border-line", background: "bg-partial-wash", glow: "" },
+    Dataset: { border: "border-line", background: "bg-partial-wash", glow: "" },
+    Benchmark: { border: "border-line", background: "bg-missing-wash", glow: "" },
 };
 
 const EDGE_STYLE: Record<string, string> = {
-    supports: "text-emerald-200",
-    contradicts: "text-rose-200",
-    uses: "text-cyan-200",
-    improves: "text-violet-200",
-    depends_on: "text-amber-200",
-    extends: "text-sky-200",
-    cites: "text-fuchsia-200",
+    supports: "text-confirmed",
+    contradicts: "text-missing",
+    uses: "text-ink",
+    improves: "text-ink",
+    depends_on: "text-partial",
+    extends: "text-ink",
+    cites: "text-ink",
 };
 
 function normalizeText(value: string): string {
@@ -347,8 +347,9 @@ function buildEdges(edges: KnowledgeEdgeRead[]): Edge<GraphEdgeData>[] {
             type: "smoothstep",
             animated: true,
             label,
+            labelBgStyle: { fill: "var(--surface)" },
             labelStyle: {
-                fill: "#e5e7eb",
+                fill: "var(--ink)",
                 fontSize: 11,
                 fontWeight: 600,
             },
@@ -376,29 +377,29 @@ function KnowledgeNodeView({ data }: NodeProps<GraphNodeData>) {
     return (
         <div
             className={cn(
-                "rounded-2xl border bg-slate-950/85 px-4 py-3 text-white shadow-2xl backdrop-blur-md",
+                "rounded-lg border bg-paper px-4 py-3 text-ink  ",
                 style.border,
                 style.background,
                 style.glow,
-                data.isSearchMatch ? "ring-1 ring-white/20" : ""
+                data.isSearchMatch ? "ring-1 ring-line" : ""
             )}
         >
-            <Handle type="target" position={Position.Top} className="!h-2 !w-2 !border-none !bg-white/70" />
-            <Handle type="source" position={Position.Bottom} className="!h-2 !w-2 !border-none !bg-white/70" />
+            <Handle type="target" position={Position.Top} className="!h-2 !w-2 !border-none !bg-ink-soft" />
+            <Handle type="source" position={Position.Bottom} className="!h-2 !w-2 !border-none !bg-ink-soft" />
 
             <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                     <div className="truncate text-sm font-semibold">{data.node.concept}</div>
-                    <div className="mt-1 text-[11px] uppercase tracking-[0.22em] text-white/55">{data.nodeType}</div>
+                    <div className="mt-1 text-xs  text-ink-soft">{data.nodeType}</div>
                 </div>
-                <div className="rounded-full border border-white/10 bg-black/25 px-2 py-1 text-[11px] text-white/75">
+                <div className="rounded-full border border-line bg-surface px-2 py-1 text-xs text-ink">
                     {Math.round(data.confidence * 100)}%
                 </div>
             </div>
 
-            <div className="mt-3 line-clamp-2 text-xs leading-5 text-white/68">{data.node.description}</div>
+            <div className="mt-3 line-clamp-2 text-xs leading-5 text-ink">{data.node.description}</div>
 
-            <div className="mt-3 flex items-center justify-between text-[11px] text-white/50">
+            <div className="mt-3 flex items-center justify-between text-xs text-ink-soft">
                 <span>{data.sourceCount} sources</span>
                 <span>Node</span>
             </div>
@@ -408,10 +409,10 @@ function KnowledgeNodeView({ data }: NodeProps<GraphNodeData>) {
 
 function MetricCard({ label, value, subtitle }: { label: string; value: string; subtitle?: string }) {
     return (
-        <div className="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur-md">
-            <div className="text-[11px] uppercase tracking-[0.22em] text-white/45">{label}</div>
-            <div className="mt-2 text-lg font-semibold text-white">{value}</div>
-            {subtitle ? <div className="mt-1 text-xs text-white/50">{subtitle}</div> : null}
+        <div className="rounded-lg border border-line bg-surface p-4 ">
+            <div className="text-xs  text-ink-soft">{label}</div>
+            <div className="mt-2 text-lg font-semibold text-ink">{value}</div>
+            {subtitle ? <div className="mt-1 text-xs text-ink-soft">{subtitle}</div> : null}
         </div>
     );
 }
@@ -420,10 +421,10 @@ function PillList({ items }: { items: string[] }) {
     return (
         <div className="flex flex-wrap gap-2">
             {items.length ? items.map((item) => (
-                <span key={item} className="rounded-full border border-white/10 bg-black/20 px-3 py-1 text-xs text-white/70">
+                <span key={item} className="rounded-full border border-line bg-surface px-3 py-1 text-xs text-ink">
                     {item}
                 </span>
-            )) : <span className="text-sm text-white/55">None</span>}
+            )) : <span className="text-sm text-ink-soft">None</span>}
         </div>
     );
 }
@@ -570,7 +571,7 @@ export function KnowledgeGraphWorkspace({ sessionId, knowledge, sources }: Knowl
 
     return (
         <ReactFlowProvider>
-            <div className="space-y-6 text-white">
+            <div className="space-y-6 text-ink">
                 <div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-5">
                     <MetricCard label="Top Concepts" value={String(metrics.topConcepts.length)} subtitle={metrics.topConcepts[0]?.concept ?? "No nodes"} />
                     <MetricCard label="Most Connected" value={String(metrics.mostConnected.length)} subtitle={metrics.mostConnected[0]?.concept ?? "No nodes"} />
@@ -580,18 +581,17 @@ export function KnowledgeGraphWorkspace({ sessionId, knowledge, sources }: Knowl
                 </div>
 
                 <div className="grid gap-6 xl:grid-cols-[minmax(0,1.7fr)_minmax(380px,0.9fr)]">
-                    <div className="overflow-hidden rounded-3xl border border-white/10 bg-slate-950/70 shadow-2xl shadow-black/30 backdrop-blur-xl">
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-4">
+                    <div className="overflow-hidden rounded-lg border border-line bg-paper   ">
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-4">
                             <div>
-                                <div className="flex items-center gap-2 text-xs uppercase tracking-[0.28em] text-white/45">
+                                <div className="flex items-center gap-2 text-xs  text-ink-soft">
                                     <CircleDot className="h-4 w-4" /> Knowledge Graph
                                 </div>
-                                <div className="mt-1 text-sm text-white/55">Session {sessionId}</div>
                             </div>
 
                             <div className="flex flex-1 flex-wrap items-center justify-end gap-2 lg:flex-none">
-                                <div className="flex min-w-[240px] items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-white/75">
-                                    <Search className="h-4 w-4 text-white/40" />
+                                <div className="flex min-w-[240px] items-center gap-2 rounded-full border border-line bg-surface px-4 py-2 text-sm text-ink">
+                                    <Search className="h-4 w-4 text-ink-soft" />
                                     <input
                                         value={search}
                                         onChange={(event) => setSearch(event.target.value)}
@@ -602,20 +602,20 @@ export function KnowledgeGraphWorkspace({ sessionId, knowledge, sources }: Knowl
                                             }
                                         }}
                                         placeholder="Search nodes"
-                                        className="w-full bg-transparent outline-none placeholder:text-white/35"
+                                        className="w-full bg-transparent outline-none placeholder:text-ink-soft"
                                     />
                                 </div>
                                 <button
                                     type="button"
                                     onClick={handleSearch}
-                                    className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium text-white/80 transition hover:border-white/20 hover:bg-white/10"
+                                    className="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-4 py-2 text-sm font-medium text-ink transition hover:border-line hover:bg-surface"
                                 >
                                     <ZoomIn className="h-4 w-4" /> Find
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setFocusNodeId(selectedNode?.id ?? searchMatches[0]?.id ?? null)}
-                                    className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium text-white/80 transition hover:border-white/20 hover:bg-white/10"
+                                    className="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-4 py-2 text-sm font-medium text-ink transition hover:border-line hover:bg-surface"
                                 >
                                     <Maximize2 className="h-4 w-4" /> Fit View
                                 </button>
@@ -626,7 +626,7 @@ export function KnowledgeGraphWorkspace({ sessionId, knowledge, sources }: Knowl
                                         setSelection(null);
                                         setFocusNodeId(null);
                                     }}
-                                    className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium text-white/80 transition hover:border-white/20 hover:bg-white/10"
+                                    className="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-4 py-2 text-sm font-medium text-ink transition hover:border-line hover:bg-surface"
                                 >
                                     <RotateCcw className="h-4 w-4" /> Clear
                                 </button>
@@ -643,7 +643,7 @@ export function KnowledgeGraphWorkspace({ sessionId, knowledge, sources }: Knowl
                                     focusNodeId={focusNodeId}
                                 />
                             ) : (
-                                <div className="flex h-full items-center justify-center p-10 text-center text-white/55">
+                                <div className="flex h-full items-center justify-center p-10 text-center text-ink-soft">
                                     No knowledge graph has been built for this session yet.
                                 </div>
                             )}
@@ -651,14 +651,14 @@ export function KnowledgeGraphWorkspace({ sessionId, knowledge, sources }: Knowl
                     </div>
 
                     <div className="space-y-4">
-                        <div className="rounded-3xl border border-white/10 bg-white/5 p-5 backdrop-blur-xl">
-                            <div className="text-xs uppercase tracking-[0.28em] text-white/45">Node Inspector</div>
+                        <div className="rounded-lg border border-line bg-surface p-5 ">
+                            <div className="text-xs  text-ink-soft">Node Inspector</div>
                             {selectedNode && selectedNodeInspector ? (
                                 <div className="mt-4 space-y-5">
                                     <div>
-                                        <div className="text-2xl font-semibold text-white">{selectedNode.concept}</div>
-                                        <div className="mt-1 text-sm text-white/55">{selectedNodeInspector.nodeType}</div>
-                                        <div className="mt-3 rounded-2xl border border-white/10 bg-black/20 p-4 text-sm text-white/70">
+                                        <div className="text-2xl font-semibold text-ink">{selectedNode.concept}</div>
+                                        <div className="mt-1 text-sm text-ink-soft">{selectedNodeInspector.nodeType}</div>
+                                        <div className="mt-3 rounded-lg border border-line bg-surface p-4 text-sm text-ink">
                                             {selectedNode.description}
                                         </div>
                                     </div>
@@ -669,103 +669,103 @@ export function KnowledgeGraphWorkspace({ sessionId, knowledge, sources }: Knowl
                                     </div>
 
                                     <div className="space-y-2">
-                                        <div className="text-sm font-semibold text-white">Connected Nodes</div>
+                                        <div className="text-sm font-semibold text-ink">Connected Nodes</div>
                                         <PillList items={selectedNodeInspector.connectedNodes.map((node) => node.concept)} />
                                     </div>
 
                                     <div className="space-y-2">
-                                        <div className="text-sm font-semibold text-white">Supporting Sources</div>
+                                        <div className="text-sm font-semibold text-ink">Supporting Sources</div>
                                         <div className="space-y-2">
                                             {selectedNodeInspector.supportingSources.length ? selectedNodeInspector.supportingSources.map((source) => (
-                                                <div key={source.page_id} className="rounded-2xl border border-white/10 bg-black/15 p-3 text-sm text-white/75">
-                                                    <div className="font-medium text-white">{source.title}</div>
-                                                    <div className="mt-1 text-xs text-white/45">{source.domain} · {source.research_relevance}</div>
+                                                <div key={source.page_id} className="rounded-lg border border-line bg-surface p-3 text-sm text-ink">
+                                                    <div className="font-medium text-ink">{source.title}</div>
+                                                    <div className="mt-1 text-xs text-ink-soft">{source.domain} · {source.research_relevance}</div>
                                                 </div>
-                                            )) : <div className="text-sm text-white/55">No direct source evidence found.</div>}
+                                            )) : <div className="text-sm text-ink-soft">No direct source evidence found.</div>}
                                         </div>
                                     </div>
 
                                     <div className="space-y-2">
-                                        <div className="text-sm font-semibold text-white">Supporting Claims</div>
+                                        <div className="text-sm font-semibold text-ink">Supporting Claims</div>
                                         <div className="space-y-2">
                                             {selectedNodeInspector.supportingClaims.length ? selectedNodeInspector.supportingClaims.map((claim) => (
-                                                <div key={claim} className="rounded-2xl border border-white/10 bg-black/15 p-3 text-sm text-white/70">
+                                                <div key={claim} className="rounded-lg border border-line bg-surface p-3 text-sm text-ink">
                                                     {claim}
                                                 </div>
-                                            )) : <div className="text-sm text-white/55">No supporting claims matched this node yet.</div>}
+                                            )) : <div className="text-sm text-ink-soft">No supporting claims matched this node yet.</div>}
                                         </div>
                                     </div>
 
                                     <div className="space-y-2">
-                                        <div className="text-sm font-semibold text-white">Evidence Text</div>
+                                        <div className="text-sm font-semibold text-ink">Evidence Text</div>
                                         <div className="space-y-2">
                                             {selectedNodeInspector.evidenceTexts.length ? selectedNodeInspector.evidenceTexts.map((text) => (
-                                                <div key={text} className="rounded-2xl border border-white/10 bg-black/15 p-3 text-sm text-white/65">
+                                                <div key={text} className="rounded-lg border border-line bg-surface p-3 text-sm text-ink-soft">
                                                     {text}
                                                 </div>
-                                            )) : <div className="text-sm text-white/55">No structured evidence text matched this node.</div>}
+                                            )) : <div className="text-sm text-ink-soft">No structured evidence text matched this node.</div>}
                                         </div>
                                     </div>
                                 </div>
                             ) : (
-                                <div className="mt-4 text-sm text-white/55">
+                                <div className="mt-4 text-sm text-ink-soft">
                                     Click a node to inspect its confidence, connected nodes, sources, and claims.
                                 </div>
                             )}
                         </div>
 
-                        <div className="rounded-3xl border border-white/10 bg-white/5 p-5 backdrop-blur-xl">
-                            <div className="text-xs uppercase tracking-[0.28em] text-white/45">Edge Inspector</div>
+                        <div className="rounded-lg border border-line bg-surface p-5 ">
+                            <div className="text-xs  text-ink-soft">Edge Inspector</div>
                             {selectedEdge && selectedEdgeInspector ? (
                                 <div className="mt-4 space-y-5">
                                     <div>
-                                        <div className="text-lg font-semibold text-white">
+                                        <div className="text-lg font-semibold text-ink">
                                             {(selectedEdgeInspector.sourceNode?.concept ?? selectedEdge.source_node)}
                                         </div>
-                                        <div className={cn("mt-1 text-sm font-medium", EDGE_STYLE[selectedEdge.relationship] ?? "text-white/70")}>
+                                        <div className={cn("mt-1 text-sm font-medium", EDGE_STYLE[selectedEdge.relationship] ?? "text-ink")}>
                                             {prettifyRelationship(getRelationshipLabel(selectedEdge.relationship))}
                                         </div>
-                                        <div className="mt-1 text-lg font-semibold text-white">
+                                        <div className="mt-1 text-lg font-semibold text-ink">
                                             {(selectedEdgeInspector.targetNode?.concept ?? selectedEdge.target_node)}
                                         </div>
                                     </div>
 
                                     <div className="space-y-2">
-                                        <div className="text-sm font-semibold text-white">Evidence</div>
+                                        <div className="text-sm font-semibold text-ink">Evidence</div>
                                         <div className="space-y-2">
                                             {selectedEdgeInspector.evidence.texts.length ? selectedEdgeInspector.evidence.texts.map((text) => (
-                                                <div key={text} className="rounded-2xl border border-white/10 bg-black/15 p-3 text-sm text-white/70">
+                                                <div key={text} className="rounded-lg border border-line bg-surface p-3 text-sm text-ink">
                                                     {text}
                                                 </div>
-                                            )) : <div className="text-sm text-white/55">No edge evidence text found.</div>}
+                                            )) : <div className="text-sm text-ink-soft">No edge evidence text found.</div>}
                                         </div>
                                     </div>
 
                                     <div className="space-y-2">
-                                        <div className="text-sm font-semibold text-white">Supporting Sources</div>
+                                        <div className="text-sm font-semibold text-ink">Supporting Sources</div>
                                         <div className="space-y-2">
                                             {selectedEdgeInspector.evidence.sources.length ? selectedEdgeInspector.evidence.sources.map((source) => (
-                                                <div key={source.page_id} className="rounded-2xl border border-white/10 bg-black/15 p-3 text-sm text-white/75">
-                                                    <div className="font-medium text-white">{source.title}</div>
-                                                    <div className="mt-1 text-xs text-white/45">{source.domain} · {source.research_relevance}</div>
+                                                <div key={source.page_id} className="rounded-lg border border-line bg-surface p-3 text-sm text-ink">
+                                                    <div className="font-medium text-ink">{source.title}</div>
+                                                    <div className="mt-1 text-xs text-ink-soft">{source.domain} · {source.research_relevance}</div>
                                                 </div>
-                                            )) : <div className="text-sm text-white/55">No supporting sources matched this edge yet.</div>}
+                                            )) : <div className="text-sm text-ink-soft">No supporting sources matched this edge yet.</div>}
                                         </div>
                                     </div>
 
                                     <div className="space-y-2">
-                                        <div className="text-sm font-semibold text-white">Supporting Claims</div>
+                                        <div className="text-sm font-semibold text-ink">Supporting Claims</div>
                                         <div className="space-y-2">
                                             {selectedEdgeInspector.evidence.claims.length ? selectedEdgeInspector.evidence.claims.map((claim) => (
-                                                <div key={claim} className="rounded-2xl border border-white/10 bg-black/15 p-3 text-sm text-white/70">
+                                                <div key={claim} className="rounded-lg border border-line bg-surface p-3 text-sm text-ink">
                                                     {claim}
                                                 </div>
-                                            )) : <div className="text-sm text-white/55">No supporting claims matched this edge yet.</div>}
+                                            )) : <div className="text-sm text-ink-soft">No supporting claims matched this edge yet.</div>}
                                         </div>
                                     </div>
                                 </div>
                             ) : (
-                                <div className="mt-4 text-sm text-white/55">
+                                <div className="mt-4 text-sm text-ink-soft">
                                     Click an edge to inspect its relationship, evidence, sources, and claims.
                                 </div>
                             )}
@@ -774,7 +774,7 @@ export function KnowledgeGraphWorkspace({ sessionId, knowledge, sources }: Knowl
                 </div>
 
                 {search && searchMatches.length > 0 ? (
-                    <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/65">
+                    <div className="rounded-lg border border-line bg-surface px-4 py-3 text-sm text-ink-soft">
                         Showing {searchMatches.length} matching node{searchMatches.length === 1 ? "" : "s"} for “{search}”.
                     </div>
                 ) : null}

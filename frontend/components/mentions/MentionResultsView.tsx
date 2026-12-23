@@ -1,106 +1,63 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import Link from "next/link";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowLeft, CheckCircle2, Download, Loader2, Square } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Download, Square } from "lucide-react";
+import { CountUp } from "@/components/motion/CountUp";
+import { SlidingMarker } from "@/components/motion/SlidingMarker";
 import { toast } from "@/hooks/use-toast";
 import { getMentionExportUrl, getMentionResults, stopMentionSearch } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import type { MentionSearch, MentionSite } from "@/types/mentions";
-
-const PAGE_SIZE = 50;
+import { SitePanel } from "./SitePanel";
 
 const STOP_REASONS: Record<string, string> = {
   saturated: "New searches had almost stopped finding new sites.",
-  search_limit: "It reached the search limit for this depth. A deeper search may find more.",
+  search_limit: "It reached the limit for this depth, so a deeper search may find more.",
   queries_exhausted: "It ran every search it had planned.",
-  engines_blocked:
-    "The search engines stopped returning results, so sites are probably missing. Try again later.",
+  engines_blocked: "The search engines stopped answering, so sites are probably missing.",
   stopped: "You stopped it early.",
 };
 
-function Stat({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-      <p className="text-2xl font-semibold tabular-nums">{value.toLocaleString()}</p>
-      <p className="text-xs text-muted-foreground">{label}</p>
-    </div>
-  );
+type View = "all" | "confirmed" | "unopened" | "different";
+
+const actionClass =
+  "inline-flex items-center gap-2 rounded-md bg-surface px-3.5 py-2 text-sm font-semibold hover:bg-marker hover:text-marker-ink disabled:opacity-50";
+
+/** How much a site mentions the term, from 0 to 3, on the same scale as the home screen. */
+function weightOf(site: MentionSite): number {
+  const count = site.pages.reduce((sum, page) => sum + page.mention_count, 0);
+  return count >= 40 ? 3 : count >= 12 ? 2 : count >= 4 ? 1 : 0;
 }
 
-function StatusLine({ search }: { search: MentionSearch }) {
-  if (search.state === "running") {
-    return (
-      <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-        <Loader2 className="h-4 w-4 animate-spin" />
-        Searching. {search.searches_run.toLocaleString()} result pages read,{" "}
-        {search.urls_checked.toLocaleString()} of {search.urls_found.toLocaleString()} links checked.
-      </p>
-    );
-  }
+function Progress({ search }: { search: MentionSearch }) {
   if (search.state === "failed") {
+    return <p className="text-missing">{search.error ?? "The search failed."}</p>;
+  }
+  if (search.state === "completed") {
     return (
-      <p className="flex items-start gap-2 text-sm text-red-300" role="status">
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-        {search.error ?? "The search failed."}
+      <p className="text-ink-soft">
+        {STOP_REASONS[search.stop_reason ?? ""] ?? ""} It checked {search.urls_checked.toLocaleString()} pages,{" "}
+        {search.links_followed.toLocaleString()} of them by following links.
       </p>
     );
   }
+  const total = search.sites_confirmed + search.sites_preview + search.sites_different;
   return (
-    <p className="text-sm text-muted-foreground" role="status">
-      Finished. {STOP_REASONS[search.stop_reason ?? ""] ?? ""}
+    <p role="status">
+      <span className="working mr-2 inline-block h-2.5 w-2.5 rounded-full bg-ink" aria-hidden="true" />
+      {search.phase === "checking_meaning"
+        ? `Reading a passage from each site to see if it means the same thing: ${search.sites_meaning_checked.toLocaleString()} of ${total.toLocaleString()} done.`
+        : `Searching. ${search.urls_checked.toLocaleString()} pages checked so far, ${search.links_followed.toLocaleString()} by following links.`}
     </p>
-  );
-}
-
-function SiteRow({ site }: { site: MentionSite }) {
-  const [showAll, setShowAll] = useState(false);
-  const pages = showAll ? site.pages : site.pages.slice(0, 1);
-
-  return (
-    <li className="space-y-3 p-4">
-      <div className="flex items-center justify-between gap-4">
-        <h3 className="min-w-0 break-all font-medium">{site.site}</h3>
-        {site.status === "confirmed" ? (
-          <span className="flex shrink-0 items-center gap-1 text-xs text-emerald-300">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Confirmed
-          </span>
-        ) : (
-          <span className="shrink-0 text-xs text-amber-300">In search preview only</span>
-        )}
-      </div>
-      {pages.map((page) => (
-        <div key={page.url} className="space-y-1 text-sm">
-          <a
-            href={page.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="break-words text-violet-300 underline-offset-4 hover:underline"
-          >
-            {page.title || page.url}
-          </a>
-          {page.excerpt && <p className="break-words text-muted-foreground">{page.excerpt}</p>}
-        </div>
-      ))}
-      {site.pages.length > 1 && (
-        <button
-          type="button"
-          onClick={() => setShowAll((value) => !value)}
-          className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-        >
-          {showAll ? "Show less" : `Show ${site.pages.length - 1} more from this site`}
-        </button>
-      )}
-    </li>
   );
 }
 
 export function MentionResultsView({ searchId }: { searchId: string }) {
   const [filter, setFilter] = useState("");
-  const [confirmedOnly, setConfirmedOnly] = useState(false);
-  const [visible, setVisible] = useState(PAGE_SIZE);
+  const needle = useDeferredValue(filter.trim().toLowerCase());
+  const [view, setView] = useState<View>("all");
+  const [selected, setSelected] = useState<string | null>(null);
 
   const { data, error, refetch } = useQuery({
     queryKey: ["mentions", searchId],
@@ -113,129 +70,189 @@ export function MentionResultsView({ searchId }: { searchId: string }) {
     mutationFn: () => stopMentionSearch(searchId),
     onSuccess: () => refetch(),
     onError: (e) =>
-      toast({ variant: "destructive", title: "Could not stop the search", description: e.message }),
+      toast({ variant: "destructive", title: "The search did not stop", description: e.message }),
   });
 
-  const sites = useMemo(() => {
-    const needle = filter.trim().toLowerCase();
-    return (data?.sites ?? []).filter(
-      (site) =>
-        (!confirmedOnly || site.status === "confirmed") &&
-        (!needle ||
-          site.site.includes(needle) ||
-          site.pages.some((page) => `${page.title} ${page.excerpt}`.toLowerCase().includes(needle)))
+  const sites = useMemo(
+    () =>
+      (data?.sites ?? []).filter((site) => {
+        if (view === "different") return site.meaning === "different";
+        if (site.meaning === "different") return false;
+        if (view === "confirmed") return site.status === "confirmed";
+        if (view === "unopened") return site.status === "preview";
+        return true;
+      }).sort((a, b) => a.site.localeCompare(b.site)),
+    [data, view]
+  );
+
+  const matches = useMemo(() => {
+    if (!needle) return null;
+    return new Set(
+      sites
+        .filter(
+          (site) =>
+            site.site.includes(needle) ||
+            site.pages.some((page) => `${page.title} ${page.excerpt}`.toLowerCase().includes(needle))
+        )
+        .map((site) => site.site)
     );
-  }, [data, filter, confirmedOnly]);
+  }, [sites, needle]);
+
+  // Sites that were not there at the last update flash as they arrive. A finished search, or the first
+  // look at a running one, has nothing new to point out.
+  const known = useRef<Set<string> | null>(null);
+  const [arrived, setArrived] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    if (!data) return;
+    const names = data.sites.map((site) => site.site);
+    const before = known.current;
+    setArrived(before ? new Set(names.filter((name) => !before.has(name))) : new Set());
+    known.current = new Set(names);
+  }, [data]);
+
+  const closePanel = useCallback(() => setSelected(null), []);
 
   if (!data) {
     return error ? (
-      <p className="text-red-300">{error.message}</p>
+      <p className="text-missing">{error.message}</p>
     ) : (
-      <p className="flex items-center gap-2 text-muted-foreground">
-        <Loader2 className="h-4 w-4 animate-spin" />
-        Loading
-      </p>
+      <p className="working text-ink-soft">Loading results</p>
     );
   }
 
   const { search } = data;
   const running = search.state === "running";
   const problems = Object.keys(search.engine_problems);
+  const open = data.sites.find((site) => site.site === selected) ?? null;
+  const total = search.sites_confirmed + search.sites_preview;
+  const views: { id: View; label: string; count: number }[] = [
+    { id: "all", label: "All sites", count: total },
+    { id: "confirmed", label: "Opened and checked", count: search.sites_confirmed },
+    { id: "unopened", label: "Not opened", count: search.sites_preview },
+    { id: "different", label: "Means something else", count: search.sites_different },
+  ];
 
   return (
-    <div className="space-y-6">
-      <header className="space-y-3">
-        <Link
-          href="/mentions"
-          className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          New search
-        </Link>
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="min-w-0 break-words text-3xl font-semibold tracking-tight">{search.term}</h1>
-          <div className="flex gap-2">
-            {running && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => stop.mutate()}
-                disabled={stop.isPending || stop.isSuccess}
-              >
-                <Square />
-                {stop.isSuccess ? "Stopping" : "Stop"}
-              </Button>
-            )}
-            {data.sites.length > 0 && (
-              <Button variant="outline" size="sm" asChild>
-                <a href={getMentionExportUrl(searchId)}>
-                  <Download />
-                  Download CSV
-                </a>
-              </Button>
+    <div>
+      <header className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5">
+        <div className="max-w-3xl">
+          <h1 className="text-4xl font-extrabold leading-[1.04] tracking-tight [font-stretch:110%] sm:text-6xl">
+            <CountUp value={total} /> sites mention{" "}
+            <span className="marked pen break-words [--pen-delay:350ms]">{search.term}</span>
+          </h1>
+          <div className="mt-4 max-w-2xl space-y-1 leading-relaxed">
+            <Progress search={search} />
+            {search.about && <p className="text-ink-soft">Taken to mean: {search.about}</p>}
+            {search.meaning_error && (
+              <p className="text-partial">
+                Some sites could not be checked for other meanings: {search.meaning_error}
+              </p>
             )}
           </div>
         </div>
-        {search.aliases.length > 0 && (
-          <p className="text-sm text-muted-foreground">Also: {search.aliases.join(", ")}</p>
-        )}
-        <StatusLine search={search} />
-        {problems.length > 0 && (
-          <p className="text-xs text-muted-foreground">
-            Search engines that had problems: {problems.join(", ")}
-          </p>
-        )}
+        <div className="flex gap-2">
+          {running && (
+            <button
+              type="button"
+              onClick={() => stop.mutate()}
+              disabled={stop.isPending || stop.isSuccess}
+              className={actionClass}
+            >
+              <Square className="h-4 w-4" />
+              {stop.isSuccess ? "Stopping" : "Stop search"}
+            </button>
+          )}
+          {data.sites.length > 0 && (
+            <a href={getMentionExportUrl(searchId)} className={actionClass}>
+              <Download className="h-4 w-4" />
+              Download CSV
+            </a>
+          )}
+        </div>
       </header>
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Stat label="sites confirmed by opening a page" value={search.sites_confirmed} />
-        <Stat label="more sites seen only in search previews" value={search.sites_preview} />
-        <Stat label="links checked" value={search.urls_checked} />
-      </div>
-
-      <div className="flex flex-wrap items-center gap-4">
-        <input
-          aria-label="Filter sites"
-          value={filter}
-          onChange={(event) => {
-            setFilter(event.target.value);
-            setVisible(PAGE_SIZE);
-          }}
-          placeholder="Filter sites"
-          className="glass-input h-10 min-w-0 flex-1 px-4 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
-        />
-        <label className="flex items-center gap-2 text-sm">
+      <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3 border-y border-line py-3">
+        <div role="group" aria-label="Which sites to show">
+          <SlidingMarker selected={view} markerClassName="bg-ink" className="flex flex-wrap gap-1">
+          {views
+            .filter((item) => item.id === "all" || item.count > 0)
+            .map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={view === item.id}
+                data-selected={view === item.id}
+                onClick={() => {
+                  setView(item.id);
+                  setSelected(null);
+                }}
+                className={cn(
+                  "relative rounded-md px-3 py-1.5 text-sm font-medium",
+                  view === item.id ? "text-paper" : "text-ink-soft hover:text-ink"
+                )}
+              >
+                {item.label} <span className="tabular-nums opacity-75">{item.count.toLocaleString()}</span>
+              </button>
+            ))}
+          </SlidingMarker>
+        </div>
+        <label className="ml-auto flex items-center gap-3 max-sm:ml-0 max-sm:w-full">
+          <span className="sr-only">Highlight sites</span>
           <input
-            type="checkbox"
-            checked={confirmedOnly}
-            onChange={(event) => setConfirmedOnly(event.target.checked)}
-            className="h-4 w-4 accent-violet-500"
+            type="search"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            placeholder="Highlight sites about…"
+            className="h-10 w-full rounded-md bg-surface px-3 text-sm placeholder:text-ink-soft sm:w-64"
           />
-          Confirmed only
+          {matches && <output className="shrink-0 text-sm tabular-nums">{matches.size.toLocaleString()}</output>}
         </label>
       </div>
 
-      {sites.length > 0 ? (
-        <ul className="divide-y divide-white/10 rounded-xl border border-white/10 bg-white/5">
-          {sites.slice(0, visible).map((site) => (
-            <SiteRow key={site.site} site={site} />
-          ))}
-        </ul>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          {data.sites.length > 0
-            ? "No sites match this filter."
-            : running
-              ? "No sites yet."
-              : "No sites found."}
-        </p>
-      )}
-
-      {sites.length > visible && (
-        <Button variant="outline" onClick={() => setVisible((count) => count + PAGE_SIZE)}>
-          Show more ({(sites.length - visible).toLocaleString()} left)
-        </Button>
-      )}
+      <div className={cn("mt-6 grid gap-8", open && "lg:grid-cols-[minmax(0,1fr)_400px]")}>
+        <div className="min-w-0">
+          {sites.length > 0 ? (
+            <ul className="-mx-1 flex flex-wrap items-baseline gap-y-0.5 text-[17px] leading-snug">
+              {sites.map((site) => (
+                <li key={site.site} className="max-w-full">
+                  <button
+                    type="button"
+                    onClick={() => setSelected(site.site)}
+                    aria-pressed={selected === site.site}
+                    className={cn(
+                      `site-${weightOf(site)} max-w-full truncate rounded-sm px-1.5 py-0.5 text-left`,
+                      arrived.has(site.site) && "just-found",
+                      selected === site.site
+                        ? "bg-ink text-paper"
+                        : matches?.has(site.site)
+                          ? "bg-marker text-marker-ink"
+                          : cn(
+                              "hover:bg-surface",
+                              site.meaning === "different"
+                                ? "text-missing"
+                                : site.status === "preview" && "text-ink-soft",
+                              matches && "opacity-40"
+                            )
+                    )}
+                  >
+                    {site.site}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-ink-soft">{running ? "The first sites appear within a few seconds." : "No sites here."}</p>
+          )}
+          {sites.length > 0 && (
+            <p className="mt-8 max-w-2xl text-sm text-ink-soft">
+              Wider names mention it more. Lighter names could not be opened. Choose a site to read the
+              passage.
+              {problems.length > 0 && ` These sources had problems during the search: ${problems.join(", ")}.`}
+            </p>
+          )}
+        </div>
+        {open && <SitePanel site={open} terms={[search.term, ...search.aliases]} onClose={closePanel} />}
+      </div>
     </div>
   );
 }

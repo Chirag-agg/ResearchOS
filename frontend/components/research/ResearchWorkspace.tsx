@@ -1,21 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { LayoutGrid } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { LiveResearchMonitor } from "./LiveResearchMonitor";
 import { SourceSearch } from "./sources/SourceSearch";
 import { SourceFilters, type SourceFilterId } from "./sources/SourceFilters";
-import { SourceMetrics } from "./sources/SourceMetrics";
 import { SourceList } from "./sources/SourceList";
 import { SourceDetails } from "./sources/SourceDetails";
 import { ReasoningWorkspace } from "./reasoning/ReasoningWorkspace";
 import { AnswerPanel } from "./answer/AnswerPanel";
-import { getResearchAnswer, getResearchKnowledge, getResearchMetrics, getResearchSources, getResearchTimeline } from "@/lib/api";
+import { getResearchAnswer, getResearchKnowledge, getResearchMetrics, getResearchSources, getResearchSession, getResearchTimeline } from "@/lib/api";
+import { parseTime } from "@/lib/format";
 import type { TelemetryEventRead, ResearchMetrics, ResearchAnswer } from "@/types/research";
 import type { KnowledgeGraphResponse, ResearchSourceRead } from "@/types/workspace";
 import dynamic from "next/dynamic";
 
 const KnowledgeGraphWorkspace = dynamic(() => import("./knowledge/KnowledgeGraphWorkspace").then((m) => m.KnowledgeGraphWorkspace), { ssr: false });
+import { SlidingMarker } from "@/components/motion/SlidingMarker";
 import { cn } from "@/lib/utils";
 
 type WorkspaceTab = "answer" | "overview" | "sources" | "knowledge" | "reasoning" | "timeline";
@@ -24,22 +25,14 @@ interface ResearchWorkspaceProps {
     sessionId: string;
 }
 
-function TabButton({ active, children, onClick }: { active: boolean; children: React.ReactNode; onClick: () => void }) {
-    return (
-        <button
-            type="button"
-            onClick={onClick}
-            className={cn(
-                "rounded-full border px-4 py-2 text-sm font-medium transition-colors",
-                active
-                    ? "border-primary/60 bg-primary/15 text-white"
-                    : "border-white/10 bg-white/5 text-white/65 hover:border-white/20 hover:bg-white/10"
-            )}
-        >
-            {children}
-        </button>
-    );
-}
+const TABS: { id: WorkspaceTab; label: string }[] = [
+    { id: "answer", label: "Report" },
+    { id: "overview", label: "Progress" },
+    { id: "sources", label: "Sources" },
+    { id: "knowledge", label: "Knowledge" },
+    { id: "reasoning", label: "Reasoning" },
+    { id: "timeline", label: "Log" },
+];
 
 export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
     const [activeTab, setActiveTab] = useState<WorkspaceTab>("overview");
@@ -49,6 +42,10 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
         userPickedTab.current = true;
         setActiveTab(tab);
     };
+    const { data: session } = useQuery({
+        queryKey: ["session", sessionId],
+        queryFn: () => getResearchSession(sessionId),
+    });
     const [answer, setAnswer] = useState<ResearchAnswer | null>(null);
     const [sources, setSources] = useState<ResearchSourceRead[]>([]);
     const [knowledge, setKnowledge] = useState<KnowledgeGraphResponse | null>(null);
@@ -138,35 +135,39 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
         (event) => event.stage === "session" && (event.event_type === "completed" || event.event_type === "failed")
     );
 
-    const analyzedCount = sources.filter((source) => source.analysis_status === "analyzed").length;
-    const highQualityCount = sources.filter((source) => source.quality_score >= 0.75).length;
-    const lowQualityCount = sources.filter((source) => source.quality_score < 0.5).length;
+
+    // The agent works from facts, not a knowledge graph, so those two views have nothing to show for it
+    const hasGraph = (knowledge?.nodes?.length ?? 0) > 0;
+    const tabs = TABS.filter((tab) => hasGraph || !sessionFinished || (tab.id !== "knowledge" && tab.id !== "reasoning"));
 
     if (error) {
-        return <div className="rounded-2xl border border-red-500/20 bg-red-500/10 p-6 text-red-200">{error}</div>;
+        return <p className="text-missing">{error}</p>;
     }
 
     return (
-        <div className="w-full max-w-[1400px] space-y-6 text-white">
-            <div className="flex flex-col gap-4 border-b border-white/10 pb-4 lg:flex-row lg:items-end lg:justify-between">
-                <div>
-                    <div className="flex items-center gap-2 text-xs uppercase tracking-[0.3em] text-white/45">
-                        <LayoutGrid className="h-4 w-4" /> Research Workspace
-                    </div>
-                    <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">Session {sessionId}</h1>
-                    <p className="mt-2 max-w-2xl text-sm text-white/55">
-                        Inspect live progress, sources, extracted knowledge, and the event timeline without leaving the workspace.
-                    </p>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                    <TabButton active={activeTab === "answer"} onClick={() => selectTab("answer")}>Answer</TabButton>
-                    <TabButton active={activeTab === "overview"} onClick={() => selectTab("overview")}>Overview</TabButton>
-                    <TabButton active={activeTab === "sources"} onClick={() => selectTab("sources")}>Sources</TabButton>
-                    <TabButton active={activeTab === "knowledge"} onClick={() => selectTab("knowledge")}>Knowledge</TabButton>
-                    <TabButton active={activeTab === "reasoning"} onClick={() => selectTab("reasoning")}>Reasoning</TabButton>
-                    <TabButton active={activeTab === "timeline"} onClick={() => selectTab("timeline")}>Timeline</TabButton>
-                </div>
+        <div>
+            <h1 style={{ viewTransitionName: "question" }} className="w-fit max-w-4xl text-3xl font-extrabold leading-[1.08] tracking-tight [font-stretch:108%] sm:text-5xl">
+                {session?.question ?? answer?.question ?? "Research"}
+            </h1>
+            <div role="tablist" aria-label="Views" className="mb-8 mt-6 overflow-x-auto border-y border-line py-2">
+                <SlidingMarker selected={`${activeTab}-${tabs.length}`} markerClassName="bg-ink" className="flex w-max gap-1">
+                {tabs.map((tab) => (
+                    <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === tab.id}
+                        data-selected={activeTab === tab.id}
+                        onClick={() => selectTab(tab.id)}
+                        className={cn(
+                            "relative shrink-0 rounded-md px-3 py-1.5 text-sm font-medium",
+                            activeTab === tab.id ? "text-paper" : "text-ink-soft hover:text-ink"
+                        )}
+                    >
+                        {tab.label}
+                    </button>
+                ))}
+                </SlidingMarker>
             </div>
 
             {activeTab === "answer" && <AnswerPanel answer={answer} sessionStatus={sessionFinished ? "finished" : "running"} />}
@@ -175,13 +176,6 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
 
             {activeTab === "sources" && (
                 <div className="space-y-6">
-                    <SourceMetrics
-                        total={sources.length}
-                        analyzed={analyzedCount}
-                        highQuality={highQualityCount}
-                        lowQuality={lowQualityCount}
-                    />
-
                     <div className="grid gap-6 xl:grid-cols-12">
                         <div className="space-y-4 xl:col-span-5">
                             <SourceSearch value={search} onChange={setSearch} />
@@ -199,7 +193,7 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
                             {selectedSource ? (
                                 <SourceDetails source={selectedSource} />
                             ) : (
-                                <div className="rounded-3xl border border-white/10 bg-white/5 p-10 text-center text-white/60 backdrop-blur-md">
+                                <div className="rounded-xl bg-surface p-8 text-ink-soft">
                                     No source matches your current search and filter.
                                 </div>
                             )}
@@ -213,7 +207,7 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
                     {knowledge ? (
                         <KnowledgeGraphWorkspace sessionId={sessionId} knowledge={knowledge} sources={sources} />
                     ) : (
-                        <div className="rounded-3xl border border-white/10 bg-white/5 p-6 text-white/60">No knowledge graph has been built yet for this session.</div>
+                        <div className="rounded-xl bg-surface p-8 text-ink-soft">No knowledge graph has been built yet for this session.</div>
                     )}
                 </div>
             )}
@@ -221,24 +215,18 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
             {activeTab === "reasoning" && <ReasoningWorkspace sessionId={sessionId} />}
 
             {activeTab === "timeline" && (
-                <div className="glass-card p-6">
-                    <h2 className="text-lg font-semibold text-white">Timeline</h2>
-                    <div className="mt-4 max-h-[75vh] overflow-y-auto pr-2">
-                        <div className="flex flex-col gap-3">
-                            {timeline.length ? timeline.map((event) => (
-                                <div key={event.id} className="flex gap-4 rounded-2xl border border-white/10 bg-white/5 p-4">
-                                    <div className="shrink-0 text-xs text-white/45">{new Date(event.timestamp.endsWith('Z') ? event.timestamp : `${event.timestamp}Z`).toLocaleTimeString()}</div>
-                                    <div>
-                                        <div className="text-sm font-medium text-white">{event.event_type.replace(/_/g, " ")}</div>
-                                        <div className="text-sm text-white/60">{event.message}</div>
-                                    </div>
-                                </div>
-                            )) : (
-                                <div className="text-sm text-white/55">No events have been recorded yet.</div>
-                            )}
-                        </div>
-                    </div>
-                </div>
+                <ol className="grid max-w-4xl gap-2.5 text-[15px]">
+                    {timeline.length ? timeline.map((event) => (
+                        <li key={event.id} className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-3">
+                            <time className="tabular-nums text-ink-soft">
+                                {parseTime(event.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}
+                            </time>
+                            <span className="break-words">{event.message || event.event_type.replace(/_/g, " ")}</span>
+                        </li>
+                    )) : (
+                        <li className="text-ink-soft">Nothing has happened yet.</li>
+                    )}
+                </ol>
             )}
         </div>
     );

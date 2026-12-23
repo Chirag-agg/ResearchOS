@@ -1,8 +1,10 @@
 "use client";
 
-import { Fragment, useState, type ReactNode } from "react";
-import { Check, CheckCircle2, CircleDashed, CircleHelp, Copy, Download, ExternalLink, FileText } from "lucide-react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Check, Copy, Download, ExternalLink } from "lucide-react";
 import type { AnswerCitation, ResearchAnswer } from "@/types/research";
+import { claimBefore, findEvidence } from "@/lib/evidence";
+import { siteOf } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 interface AnswerPanelProps {
@@ -12,33 +14,44 @@ interface AnswerPanelProps {
 
 const CITATION_OR_BOLD = /(\[\d+\]|\*\*[^*]+\*\*)/g;
 
-/** Render inline text, turning [n] into citation links and **text** into bold. */
-function renderInline(text: string, citations: Map<number, AnswerCitation>): ReactNode[] {
-    return text.split(CITATION_OR_BOLD).map((part, idx) => {
+interface CitationContext {
+    byNumber: Map<number, AnswerCitation>;
+    active: number | null;
+    onSelect: (n: number, claim: string) => void;
+}
+
+/** Render inline text, turning [n] into buttons that open the cited passage, and **text** into bold. */
+function renderInline(text: string, citations: CitationContext): ReactNode[] {
+    return text.split(CITATION_OR_BOLD).map((part, idx, parts) => {
         const citation = part.match(/^\[(\d+)\]$/);
         if (citation) {
             const n = Number(citation[1]);
-            const source = citations.get(n);
+            const source = citations.byNumber.get(n);
             return (
-                <a
+                <button
                     key={idx}
-                    href={`#source-${n}`}
+                    type="button"
+                    onClick={() => citations.onSelect(n, claimBefore(parts.slice(0, idx).join("")))}
+                    aria-label={`Show source ${n}: ${source?.title ?? source?.url ?? ""}`}
                     title={source?.title ?? source?.url}
-                    className="mx-0.5 inline-flex -translate-y-1 items-center rounded bg-sky-400/20 px-1 text-[0.7rem] font-semibold text-sky-200 no-underline hover:bg-sky-400/35"
+                    className={cn(
+                        "mx-0.5 inline-flex min-w-5 -translate-y-1 items-center justify-center rounded px-1 font-sans text-xs font-semibold tabular-nums",
+                        citations.active === n ? "bg-ink text-paper" : "bg-marker text-marker-ink hover:bg-ink hover:text-paper"
+                    )}
                 >
                     {n}
-                </a>
+                </button>
             );
         }
         if (part.startsWith("**") && part.endsWith("**")) {
-            return <strong key={idx} className="font-semibold text-white">{part.slice(2, -2)}</strong>;
+            return <strong key={idx} className="font-bold">{part.slice(2, -2)}</strong>;
         }
         return <Fragment key={idx}>{part}</Fragment>;
     });
 }
 
 /** Minimal Markdown renderer for the answer: headings, bullet/numbered lists and paragraphs. */
-function AnswerMarkdown({ markdown, citations }: { markdown: string; citations: Map<number, AnswerCitation> }) {
+function AnswerMarkdown({ markdown, citations }: { markdown: string; citations: CitationContext }) {
     const blocks: ReactNode[] = [];
     let list: { ordered: boolean; items: string[] } | null = null;
     let paragraph: string[] = [];
@@ -46,7 +59,7 @@ function AnswerMarkdown({ markdown, citations }: { markdown: string; citations: 
     const flushParagraph = () => {
         if (paragraph.length) {
             blocks.push(
-                <p key={`p-${blocks.length}`} className="leading-7 text-white/80">
+                <p key={`p-${blocks.length}`}>
                     {renderInline(paragraph.join(" "), citations)}
                 </p>
             );
@@ -56,12 +69,12 @@ function AnswerMarkdown({ markdown, citations }: { markdown: string; citations: 
     const flushList = () => {
         if (list) {
             const items = list.items.map((item, i) => (
-                <li key={i} className="leading-7 text-white/80">{renderInline(item, citations)}</li>
+                <li key={i} className="pl-1">{renderInline(item, citations)}</li>
             ));
             blocks.push(
                 list.ordered
-                    ? <ol key={`l-${blocks.length}`} className="ml-5 list-decimal space-y-1">{items}</ol>
-                    : <ul key={`l-${blocks.length}`} className="ml-5 list-disc space-y-1">{items}</ul>
+                    ? <ol key={`l-${blocks.length}`} className="ml-6 list-decimal space-y-2.5 marker:font-sans marker:text-ink-soft">{items}</ol>
+                    : <ul key={`l-${blocks.length}`} className="ml-6 list-disc space-y-2.5 marker:text-ink-soft">{items}</ul>
             );
             list = null;
         }
@@ -80,9 +93,9 @@ function AnswerMarkdown({ markdown, citations }: { markdown: string; citations: 
             flushParagraph();
             flushList();
             blocks.push(
-                <h3 key={`h-${blocks.length}`} className="pt-3 text-lg font-semibold text-white">
+                <h2 key={`h-${blocks.length}`} className="pt-6 font-sans text-2xl font-bold leading-tight tracking-tight">
                     {renderInline(heading[2], citations)}
-                </h3>
+                </h2>
             );
         } else if (bullet || numbered) {
             flushParagraph();
@@ -100,7 +113,7 @@ function AnswerMarkdown({ markdown, citations }: { markdown: string; citations: 
     flushParagraph();
     flushList();
 
-    return <div className="space-y-3 text-[0.95rem]">{blocks}</div>;
+    return <div className="space-y-4 font-reading text-lg leading-[1.7]">{blocks}</div>;
 }
 
 /** The report as standalone Markdown, with its numbered sources appended. */
@@ -136,7 +149,7 @@ function ExportButtons({ answer }: { answer: ResearchAnswer }) {
     };
 
     const buttonClass =
-        "inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/75 hover:bg-white/10 hover:text-white";
+        "inline-flex items-center gap-2 rounded-md bg-surface px-3.5 py-2 text-sm font-semibold hover:bg-marker hover:text-marker-ink";
     return (
         <div className="flex shrink-0 gap-2">
             <button type="button" onClick={copy} className={buttonClass}>
@@ -144,102 +157,159 @@ function ExportButtons({ answer }: { answer: ResearchAnswer }) {
                 {copied ? "Copied" : "Copy"}
             </button>
             <button type="button" onClick={download} className={buttonClass}>
-                <Download className="h-3.5 w-3.5" /> Download .md
+                <Download className="h-3.5 w-3.5" />
+                Download
             </button>
         </div>
     );
 }
 
-const STATUS_STYLE: Record<string, { icon: ReactNode; label: string; className: string }> = {
-    answered: { icon: <CheckCircle2 className="h-4 w-4" />, label: "Answered", className: "text-emerald-300" },
-    partial: { icon: <CircleDashed className="h-4 w-4" />, label: "Partial", className: "text-amber-300" },
-    unanswered: { icon: <CircleHelp className="h-4 w-4" />, label: "Not found", className: "text-white/45" },
+const STATUS: Record<string, { label: string; className: string }> = {
+    answered: { label: "Answered", className: "bg-confirmed-wash text-confirmed" },
+    partial: { label: "Partly", className: "bg-partial-wash text-partial" },
+    unanswered: { label: "Not found", className: "bg-missing-wash text-missing" },
 };
 
+/** The cited passage, with the sentence behind the claim highlighted when one stands out. */
+function Passage({ text, claim }: { text: string; claim: string }) {
+    const { sentences, best } = useMemo(() => findEvidence(text, claim), [text, claim]);
+    const bestRef = useRef<HTMLElement>(null);
+
+    useEffect(() => {
+        const mark = bestRef.current;
+        const box = mark?.closest<HTMLElement>("[data-passage]");
+        if (mark && box) box.scrollTop = mark.offsetTop - 40;
+    }, [text, best]);
+
+    return (
+        <p data-passage className="relative max-h-72 overflow-y-auto overflow-x-hidden whitespace-pre-line px-1 font-reading text-[15px] leading-relaxed">
+            {sentences.map((sentence, i) =>
+                i === best ? <mark key={i} ref={bestRef} className="marked pen [--pen-delay:260ms]">{sentence}</mark> : <Fragment key={i}>{sentence}</Fragment>
+            )}
+        </p>
+    );
+}
+
+function SourceList({ answer, active, claim, onSelect }: { answer: ResearchAnswer; active: number | null; claim: string; onSelect: (n: number, claim: string) => void }) {
+    // Keep the passage in place while its panel closes
+    const [lastOpen, setLastOpen] = useState<number | null>(null);
+    useEffect(() => {
+        if (active !== null) {
+            setLastOpen(active);
+            return;
+        }
+        const timer = setTimeout(() => setLastOpen(null), 450);
+        return () => clearTimeout(timer);
+    }, [active]);
+
+    return (
+        <ol>
+            {answer.citations.map((source) => {
+                const open = active === source.number;
+                return (
+                    <li key={source.number} id={`source-${source.number}`} className="scroll-mt-6 border-b border-line last:border-0">
+                        <button
+                            type="button"
+                            aria-expanded={open}
+                            onClick={() => onSelect(source.number, "")}
+                            className="grid w-full grid-cols-[1.75rem_minmax(0,1fr)] items-baseline py-2.5 text-left"
+                        >
+                            <span className={cn("w-fit rounded px-1.5 text-xs font-semibold tabular-nums", open ? "bg-ink text-paper" : "bg-marker text-marker-ink")}>
+                                {source.number}
+                            </span>
+                            <span>
+                                <span className="line-clamp-2 text-sm font-semibold leading-snug">{source.title || source.url}</span>
+                                <span className="mt-0.5 block truncate text-sm text-ink-soft">{siteOf(source.url)}</span>
+                            </span>
+                        </button>
+                        <div className="unfold" data-open={open} inert={!open}>
+                            <div>
+                            {(open || lastOpen === source.number) && (
+                            <div className="pb-4 pl-7">
+                                <Passage key={claim} text={source.passage} claim={claim} />
+                                <a
+                                    href={source.url}
+                                    target="_blank"
+                                    rel="noreferrer noopener"
+                                    className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold underline decoration-line decoration-2 underline-offset-4 hover:decoration-ink"
+                                >
+                                    Open the page <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                            </div>
+                            )}
+                            </div>
+                        </div>
+                    </li>
+                );
+            })}
+        </ol>
+    );
+}
+
 export function AnswerPanel({ answer, sessionStatus }: AnswerPanelProps) {
+    const [active, setActive] = useState<number | null>(null);
+    const [claim, setClaim] = useState("");
+    const byNumber = useMemo(() => new Map((answer?.citations ?? []).map((c) => [c.number, c])), [answer]);
+
+    const select = (n: number, nextClaim: string) => {
+        // The same source again closes it, unless it is cited for a different claim
+        setActive(active === n && nextClaim === claim ? null : n);
+        setClaim(nextClaim);
+        // Bring the passage into view inside the source list, without moving the report
+        setTimeout(
+            () => document.getElementById(`source-${n}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+            220
+        );
+    };
+
     if (!answer) {
         return (
-            <div className="glass-card flex flex-col items-center gap-3 p-10 text-center text-white/60">
-                <FileText className="h-8 w-8 text-white/40" />
-                <p className="text-base text-white/80">
-                    {sessionStatus === "finished" ? "No answer was generated for this session." : "The answer is written once research finishes."}
-                </p>
-                <p className="max-w-md text-sm">
+            <div className="max-w-xl py-10">
+                <h2 className="text-2xl font-bold tracking-tight">
+                    {sessionStatus === "finished" ? "No report was written" : "The report comes last"}
+                </h2>
+                <p className="mt-2 text-lg text-ink-soft">
                     {sessionStatus === "finished"
-                        ? "Check the Timeline tab for the failed step."
-                        : "Follow progress in the Overview tab. This page updates automatically."}
+                        ? "Open Log to see which step failed, then try the question again."
+                        : "It is written once the research ends, and this page updates by itself. Open Progress to watch what it is reading."}
                 </p>
             </div>
         );
     }
 
-    const citations = new Map(answer.citations.map((c) => [c.number, c]));
-
     return (
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
-            <article className="glass-card space-y-4 p-6 lg:p-8">
-                <div>
-                    <div className="flex items-center justify-between gap-3">
-                        <div className="text-xs uppercase tracking-[0.25em] text-white/45">Answer</div>
-                        <ExportButtons answer={answer} />
-                    </div>
-                    <h2 className="mt-2 text-2xl font-semibold leading-snug text-white">{answer.question}</h2>
-                    <p className="mt-2 text-xs text-white/45">
-                        {answer.sources_considered} sources read · {answer.citations.length} cited · {answer.model_name}
-                    </p>
-                </div>
-                <AnswerMarkdown markdown={answer.answer_markdown} citations={citations} />
+        <div className="grid gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_380px]">
+            <article className="min-w-0 max-w-[46rem]">
+                <AnswerMarkdown markdown={answer.answer_markdown} citations={{ byNumber, active, onSelect: select }} />
             </article>
 
-            <aside className="space-y-6">
+            <aside className="lg:sticky lg:top-6 lg:max-h-[calc(100svh-3rem)] lg:self-start lg:overflow-y-auto lg:pr-1">
+                <ExportButtons answer={answer} />
+                <section className="mt-6">
+                    <h2 className="text-lg font-bold tracking-tight">
+                        {answer.citations.length} {answer.citations.length === 1 ? "source" : "sources"} cited
+                    </h2>
+                    <p className="mb-2 text-sm text-ink-soft">
+                        Chosen from {answer.sources_considered} pages read. Select a number in the report to see the sentence behind it.
+                    </p>
+                    <SourceList answer={answer} active={active} claim={claim} onSelect={select} />
+                </section>
                 {answer.sub_questions.length > 0 && (
-                    <section className="glass-card p-5">
-                        <div className="flex items-baseline justify-between">
-                            <h3 className="text-sm font-semibold uppercase tracking-wider text-white/50">Coverage</h3>
-                            <span className="text-sm text-white/70">{Math.round(answer.coverage * 100)}%</span>
-                        </div>
-                        <ul className="mt-3 space-y-2">
+                    <section className="mt-8">
+                        <h2 className="text-lg font-bold tracking-tight">{Math.round(answer.coverage * 100)}% of the question covered</h2>
+                        <ul className="mt-2 grid gap-3">
                             {answer.sub_questions.map((item) => {
-                                const style = STATUS_STYLE[item.status] ?? STATUS_STYLE.unanswered;
+                                const status = STATUS[item.status] ?? STATUS.unanswered;
                                 return (
-                                    <li key={item.sub_question} className="flex gap-2 text-sm">
-                                        <span className={cn("mt-0.5 shrink-0", style.className)} title={style.label}>{style.icon}</span>
-                                        <span className="text-white/75">{item.sub_question}</span>
+                                    <li key={item.sub_question} className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-baseline gap-2 text-sm leading-snug">
+                                        <span className={cn("w-fit rounded px-1.5 py-0.5 text-xs font-semibold", status.className)}>{status.label}</span>
+                                        <span>{item.sub_question}</span>
                                     </li>
                                 );
                             })}
                         </ul>
                     </section>
                 )}
-
-                <section className="glass-card p-5">
-                    <h3 className="text-sm font-semibold uppercase tracking-wider text-white/50">Sources</h3>
-                    {answer.citations.length === 0 && (
-                        <p className="mt-3 text-sm text-white/55">The answer does not cite any source.</p>
-                    )}
-                    <ol className="mt-3 space-y-3">
-                        {answer.citations.map((source) => (
-                            <li key={source.number} id={`source-${source.number}`} className="scroll-mt-24 rounded-xl border border-white/10 bg-white/5 p-3 target:border-primary/60">
-                                <div className="flex items-start gap-2">
-                                    <span className="rounded bg-sky-400/20 px-1.5 text-xs font-semibold text-sky-200">{source.number}</span>
-                                    <a
-                                        href={source.url}
-                                        target="_blank"
-                                        rel="noreferrer noopener"
-                                        className="flex min-w-0 items-start gap-1 text-sm font-medium text-white hover:text-primary"
-                                    >
-                                        <span className="break-words">{source.title || source.url}</span>
-                                        <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                                    </a>
-                                </div>
-                                <details className="mt-2 text-xs text-white/55">
-                                    <summary className="cursor-pointer select-none text-white/45 hover:text-white/70">Cited passage</summary>
-                                    <p className="mt-2 whitespace-pre-line leading-5">{source.passage}</p>
-                                </details>
-                            </li>
-                        ))}
-                    </ol>
-                </section>
             </aside>
         </div>
     );

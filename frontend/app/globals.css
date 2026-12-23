@@ -2,120 +2,319 @@
 
 @plugin "tailwindcss-animate";
 
-@custom-variant dark (&:is(.dark *));
-
-@theme inline {
-  --color-background: hsl(var(--background));
-  --color-foreground: hsl(var(--foreground));
-  --color-card: hsl(var(--card));
-  --color-card-foreground: hsl(var(--card-foreground));
-  --color-popover: hsl(var(--popover));
-  --color-popover-foreground: hsl(var(--popover-foreground));
-  --color-primary: hsl(var(--primary));
-  --color-primary-foreground: hsl(var(--primary-foreground));
-  --color-secondary: hsl(var(--secondary));
-  --color-secondary-foreground: hsl(var(--secondary-foreground));
-  --color-muted: hsl(var(--muted));
-  --color-muted-foreground: hsl(var(--muted-foreground));
-  --color-accent: hsl(var(--accent));
-  --color-accent-foreground: hsl(var(--accent-foreground));
-  --color-destructive: hsl(var(--destructive));
-  --color-destructive-foreground: hsl(var(--destructive-foreground));
-  --color-border: hsl(var(--border));
-  --color-input: hsl(var(--input));
-  --color-ring: hsl(var(--ring));
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+/*
+ * Dark navy, pale ink and three highlighter pens. Each pen means one thing everywhere:
+ *   marker     evidence and the current choice
+ *   confirmed  found and checked
+ *   missing    not found, or not the same thing
+ */
+:root {
+  color-scheme: dark;
+  --paper: #15143a;
+  --surface: #201f4d;
+  --line: #38376b;
+  --ink: #eeedff;
+  --ink-soft: #aeadd6;
+  --marker: #ffe534;
+  --marker-ink: #1c1a4a;
+  --field: #15143a;
+  --field-ink: #ffe534;
+  --confirmed: #7ce8b5;
+  --confirmed-wash: #124a3f;
+  --partial: #ffe534;
+  --partial-wash: #46431f;
+  --missing: #ff9dbf;
+  --missing-wash: #57234b;
 }
 
-:root {
-  --background: 240 10% 3.9%;
-  --foreground: 0 0% 98%;
-  --card: 240 10% 6%;
-  --card-foreground: 0 0% 98%;
-  --popover: 240 10% 6%;
-  --popover-foreground: 0 0% 98%;
-  --primary: 263 70% 58%;
-  --primary-foreground: 0 0% 100%;
-  --secondary: 240 4% 16%;
-  --secondary-foreground: 0 0% 98%;
-  --muted: 240 4% 16%;
-  --muted-foreground: 240 5% 64.9%;
-  --accent: 240 4% 16%;
-  --accent-foreground: 0 0% 98%;
-  --destructive: 0 62.8% 50.6%;
-  --destructive-foreground: 0 0% 98%;
-  --border: 240 4% 20%;
-  --input: 240 4% 20%;
-  --ring: 263 70% 58%;
-  --radius: 0.75rem;
+@theme inline {
+  --font-sans: var(--font-archivo), system-ui, sans-serif;
+  --font-reading: var(--font-literata), Georgia, serif;
+
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-marker: var(--marker);
+  --color-marker-ink: var(--marker-ink);
+  --color-field: var(--field);
+  --color-field-ink: var(--field-ink);
+  --color-confirmed: var(--confirmed);
+  --color-confirmed-wash: var(--confirmed-wash);
+  --color-partial: var(--partial);
+  --color-partial-wash: var(--partial-wash);
+  --color-missing: var(--missing);
+  --color-missing-wash: var(--missing-wash);
+
+  /* Names used by the shared UI components */
+  --color-background: var(--paper);
+  --color-foreground: var(--ink);
+  --color-card: var(--paper);
+  --color-card-foreground: var(--ink);
+  --color-primary: var(--ink);
+  --color-primary-foreground: var(--paper);
+  --color-secondary: var(--surface);
+  --color-secondary-foreground: var(--ink);
+  --color-muted: var(--surface);
+  --color-muted-foreground: var(--ink-soft);
+  --color-accent: var(--surface);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--missing);
+  --color-destructive-foreground: var(--missing);
+  --color-border: var(--line);
+  --color-input: var(--line);
+  --color-ring: var(--ink);
 }
 
 @layer base {
   * {
-    @apply border-border;
+    @apply border-line;
   }
 
   body {
-    @apply bg-background text-foreground antialiased;
+    @apply bg-paper text-ink antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  button:not(:disabled),
+  [role="button"],
+  summary,
+  label:has(input[type="radio"]) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--marker);
+    color: var(--marker-ink);
   }
 }
 
-@keyframes gradient-shift {
-  0%,
-  100% {
-    background-position: 0% 50%;
+/* A stroke of highlighter: a little uneven, and it wraps with the text */
+@utility marked {
+  background: linear-gradient(100deg, transparent 0.15em, var(--marker) 0.3em, var(--marker) calc(100% - 0.35em), transparent calc(100% - 0.1em));
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  color: var(--marker-ink);
+  margin-inline: -0.2em;
+  padding: 0.08em 0.3em;
+}
+
+/* Site names: the more pages mention the term, the wider and heavier the name */
+.site-0 {
+  font-stretch: 75%;
+  font-weight: 400;
+}
+.site-1 {
+  font-stretch: 90%;
+  font-weight: 500;
+}
+.site-2 {
+  font-stretch: 108%;
+  font-weight: 650;
+}
+.site-3 {
+  font-stretch: 125%;
+  font-weight: 800;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* The wall fills up once, the way results arrive */
+  .wall-arrive > * {
+    animation: arrive 240ms ease-out backwards;
+    animation-delay: calc(var(--i) * 2.2ms);
   }
-  50% {
-    background-position: 100% 50%;
+  @keyframes arrive {
+    from {
+      opacity: 0;
+    }
+  }
+
+  .working {
+    animation: working 1.6s ease-in-out infinite;
+  }
+  @keyframes working {
+    50% {
+      opacity: 0.35;
+    }
   }
 }
 
-@keyframes float-orb-1 {
-  0%,
-  100% {
-    transform: translate(0, 0) scale(1);
+/*
+ * Motion. Everything starts fast and settles gently on one curve; small controls take about 0.2s and
+ * larger moves up to 0.7s. Things move to show what changed, never just to move.
+ */
+:root {
+  --ease-settle: cubic-bezier(0.19, 1, 0.22, 1);
+}
+
+/* The pool of brighter names under the pointer. Registered, so it can glide. */
+@property --lens-x {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --lens-y {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --lens-size {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 1px;
+}
+
+.lens {
+  background-image: radial-gradient(
+    circle at var(--lens-x) var(--lens-y),
+    var(--field-ink) 0,
+    color-mix(in srgb, var(--field-ink) 55%, var(--field)) var(--lens-size)
+  );
+  background-clip: text;
+  -webkit-background-clip: text;
+}
+
+/* Opens and closes to the height of what is inside */
+.unfold {
+  display: grid;
+  grid-template-rows: 0fr;
+}
+.unfold[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+.unfold > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lens {
+    transition:
+      --lens-x 260ms ease-out,
+      --lens-y 260ms ease-out,
+      --lens-size 500ms var(--ease-settle);
   }
-  33% {
-    transform: translate(30px, -20px) scale(1.05);
+
+  .unfold {
+    transition: grid-template-rows 420ms var(--ease-settle);
   }
-  66% {
-    transform: translate(-20px, 15px) scale(0.95);
+
+  /* The pen moves along the words, one line after another */
+  .pen {
+    -webkit-box-decoration-break: slice;
+    box-decoration-break: slice;
+    background-repeat: no-repeat;
+    animation: pen 700ms cubic-bezier(0.45, 0.05, 0.25, 1) backwards;
+    animation-delay: var(--pen-delay, 150ms);
+  }
+  @keyframes pen {
+    from {
+      background-size: 0% 100%;
+    }
+    to {
+      background-size: 100% 100%;
+    }
+  }
+
+  /* Something that was just found */
+  .just-found {
+    animation: just-found 1.8s ease-out;
+  }
+  @keyframes just-found {
+    from,
+    35% {
+      background-color: var(--marker);
+      color: var(--marker-ink);
+    }
+  }
+
+  /* While a search starts, a wave of highlighter runs through the names */
+  .wall-reading > * > span {
+    animation: reading 2.4s ease-in-out infinite;
+    animation-delay: calc(var(--i) * 9ms);
+  }
+  @keyframes reading {
+    0%,
+    14% {
+      background-color: var(--field-ink);
+      color: var(--field);
+    }
+    22%,
+    100% {
+      background-color: transparent;
+    }
+  }
+
+  .slide-in {
+    animation: slide-in 420ms var(--ease-settle);
+  }
+  @keyframes slide-in {
+    from {
+      opacity: 0;
+      transform: translate(var(--from-x, 28px), var(--from-y, 0));
+    }
+  }
+
+  .settle {
+    transition-timing-function: var(--ease-settle);
+    transition-duration: 280ms;
+  }
+
+  button:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  button {
+    transition: transform 160ms var(--ease-settle);
+  }
+
+  .caret {
+    animation: caret 1s steps(2) infinite;
+  }
+  @keyframes caret {
+    50% {
+      opacity: 0;
+    }
+  }
+
+  ::view-transition-group(question) {
+    animation-duration: 600ms;
+    animation-timing-function: var(--ease-settle);
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 320ms;
   }
 }
 
-@keyframes float-orb-2 {
-  0%,
-  100% {
-    transform: translate(0, 0) scale(1);
-  }
-  33% {
-    transform: translate(-25px, 25px) scale(1.08);
-  }
-  66% {
-    transform: translate(20px, -15px) scale(0.92);
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }
 
-.animate-gradient-shift {
-  background-size: 200% 200%;
-  animation: gradient-shift 12s ease infinite;
+/* The graph library's zoom buttons, in the app's colours */
+.react-flow .react-flow__controls {
+  box-shadow: none;
 }
-
-.animate-float-orb-1 {
-  animation: float-orb-1 18s ease-in-out infinite;
+.react-flow .react-flow__controls-button {
+  background: var(--surface);
+  border-color: var(--line);
+  fill: var(--ink);
 }
-
-.animate-float-orb-2 {
-  animation: float-orb-2 22s ease-in-out infinite;
-}
-
-.glass-card {
-  @apply rounded-2xl border border-white/10 bg-white/5 backdrop-blur-xl shadow-2xl shadow-black/20;
-}
-
-.glass-input {
-  @apply rounded-xl border border-white/10 bg-white/5 backdrop-blur-md;
+.react-flow .react-flow__controls-button:hover {
+  background: var(--marker);
+  fill: var(--marker-ink);
 }

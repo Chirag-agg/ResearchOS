@@ -1,4 +1,5 @@
-export type ResearchMode = "quick" | "deep" | "technical";
+export type ResearchMode = "quick" | "deep" | "technical" | "agent";
+export type ResearchEngine = "pipeline" | "agent";
 
 export interface ResearchModeConfig {
   id: ResearchMode;
@@ -6,12 +7,14 @@ export interface ResearchModeConfig {
   estimatedTime: string;
   maxRounds: number;
   confidenceThreshold: number;
+  engine: ResearchEngine;
 }
 
 export interface CreateResearchRequest {
   question: string;
   max_rounds: number;
   confidence_threshold: number;
+  engine: ResearchEngine;
 }
 
 export interface IterativeResearchRoundMetrics {
@@ -31,13 +34,6 @@ export interface CreateResearchResponse {
   status: string;
 }
 
-export interface ResearchFormState {
-  question: string;
-  mode: ResearchMode;
-  maxRounds: number;
-  confidenceThreshold: number;
-}
-
 export const RESEARCH_MODES: ResearchModeConfig[] = [
   {
     id: "quick",
@@ -45,6 +41,7 @@ export const RESEARCH_MODES: ResearchModeConfig[] = [
     estimatedTime: "~10 min",
     maxRounds: 1,
     confidenceThreshold: 0.75,
+    engine: "pipeline",
   },
   {
     id: "deep",
@@ -52,6 +49,7 @@ export const RESEARCH_MODES: ResearchModeConfig[] = [
     estimatedTime: "20–35 min",
     maxRounds: 3,
     confidenceThreshold: 0.8,
+    engine: "pipeline",
   },
   {
     id: "technical",
@@ -59,16 +57,17 @@ export const RESEARCH_MODES: ResearchModeConfig[] = [
     estimatedTime: "30–60 min",
     maxRounds: 5,
     confidenceThreshold: 0.9,
+    engine: "pipeline",
+  },
+  {
+    id: "agent",
+    label: "Agent",
+    estimatedTime: "up to 60 min",
+    maxRounds: 3,
+    confidenceThreshold: 0.8,
+    engine: "agent",
   },
 ];
-
-export const SUGGESTED_TOPICS = [
-  "Latest AI Architectures",
-  "Quantum Computing Trends",
-  "CRISPR Advancements",
-  "Future of Autonomous Agents",
-  "State of Open Source LLMs",
-] as const;
 
 export const DEFAULT_RESEARCH_MODE: ResearchMode = "deep";
 
@@ -165,5 +164,12 @@ export interface ResearchAnswer {
   coverage: number;
   sources_considered: number;
   model_name: string;
+  created_at: string;
+}
+
+export interface ResearchSession {
+  id: string;
+  question: string;
+  status: "pending" | "running" | "completed" | "failed";
   created_at: string;
 }

@@ -1,10 +1,11 @@
 "use client";
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { ApiError, createResearch } from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
-import type { CreateResearchRequest } from "@/types/research";
+import { pushWithTransition } from "@/lib/transition";
+import type { CreateResearchRequest, ResearchSession } from "@/types/research";
 
 function getErrorToastContent(error: unknown): {
   title: string;
@@ -44,11 +45,19 @@ function getErrorToastContent(error: unknown): {
 
 export function useCreateResearch() {
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: (payload: CreateResearchRequest) => createResearch(payload),
     onSuccess: (data) => {
-      router.push(`/research/${data.session_id}`);
+      // The next screen can show the question at once instead of loading it
+      queryClient.setQueryData<ResearchSession>(["session", data.session_id], {
+        id: data.session_id,
+        question: data.question,
+        status: "running",
+        created_at: new Date().toISOString(),
+      });
+      pushWithTransition(router, `/research/${data.session_id}`);
     },
     onError: (error) => {
       const content = getErrorToastContent(error);

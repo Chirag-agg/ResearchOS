@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import {
   LiveResearchStatus,
   TelemetryEventRead,
@@ -12,6 +12,25 @@ import {
   getResearchMetrics,
   getApiBaseUrl,
 } from "@/lib/api";
+import { parseTime, siteOf } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+const STAGES: Record<string, string> = {
+  session: "Getting started",
+  query_generation: "Planning what to search",
+  planning: "Planning what to search",
+  search: "Searching the web",
+  fetch: "Opening pages",
+  claim_extraction: "Noting facts from the pages",
+  validation: "Checking facts against their sources",
+  page_analysis: "Summarising pages",
+  knowledge_building: "Connecting what it learned",
+  gap_discovery: "Looking for gaps",
+  report_generation: "Writing the report",
+};
+
+/** Steps that only matter for debugging; the Log tab still shows them. */
+const HIDDEN_STEPS = new Set(["llm_call_started", "llm_call_completed", "token_usage", "url_queued"]);
 
 interface LiveResearchMonitorProps {
   sessionId: string;
@@ -140,169 +159,126 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
     };
   }, [sessionId]);
 
-  const formatTime = (isoString: string) => {
-    // Backend returns naive UTC datetimes, so we append 'Z' to force UTC parsing
-    const dateString = isoString.endsWith("Z") ? isoString : `${isoString}Z`;
-    const date = new Date(dateString);
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  };
+  /** Pages in the order they were tried, with whether each could be read. */
+  const pages = useMemo(() => {
+    const seen = new Map<string, boolean | null>();
+    for (const event of events) {
+      if (!event.url?.startsWith("http")) continue;
+      if (event.event_type === "url_queued" && !seen.has(event.url)) seen.set(event.url, null);
+      if (event.event_type === "url_fetch_completed") {
+        seen.set(event.url, !(event.message ?? "").startsWith("Could not read"));
+      }
+    }
+    return [...seen];
+  }, [events]);
+
+  const log = useMemo(() => events.filter((event) => event.message && !HIDDEN_STEPS.has(event.event_type)).slice(-80), [events]);
 
   if (error && !status) {
-    return <div className="p-8 text-red-500">{error}</div>;
+    return <p className="text-missing">{error}</p>;
   }
 
   if (!status) {
-    return <div className="p-8 text-white/70">Connecting to telemetry stream...</div>;
+    return <p className="working text-ink-soft">Connecting</p>;
   }
 
+  const running = status.state === "running";
+  const heading =
+    status.state === "failed"
+      ? "This research did not finish"
+      : running
+        ? STAGES[status.current_stage] ?? status.current_stage.replace(/_/g, " ")
+        : "Research finished";
+
+  const facts: [string, string][] = [
+    ["Pages read", `${status.pages_completed} of ${status.pages_total}`],
+    ["Facts found", status.claims_extracted.toLocaleString()],
+    ["Facts confirmed", status.validated_claims.toLocaleString()],
+    ["Round", status.current_round ? `${status.current_round} of ${status.total_rounds ?? "?"}` : "Not started"],
+  ];
+
   return (
-    <div className="flex w-full max-w-6xl flex-col gap-6 font-mono text-sm text-white/90">
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-white/10 pb-4">
-        <div>
-          <h2 className="text-xl font-semibold tracking-tight text-white">Live Research Monitor</h2>
-          <p className="text-xs text-white/50">{sessionId}</p>
-        </div>
-        <div className="flex items-center gap-4 text-xs">
-          <div className="flex items-center gap-1.5">
-            {status.state === "running" ? (
-              <>
-                <div className="h-2 w-2 animate-pulse rounded-full bg-green-500" />
-                <span>Research running</span>
-              </>
-            ) : status.state === "failed" ? (
-              <>
-                <div className="h-2 w-2 rounded-full bg-red-500" />
-                <span className="text-red-300">Research failed</span>
-              </>
-            ) : (
-              <>
-                <div className="h-2 w-2 rounded-full bg-white/40" />
-                <span>Research finished</span>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
+    <div className="grid gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_380px]">
+      <div className="min-w-0">
+        <h2 className={cn("text-3xl font-extrabold tracking-tight sm:text-4xl", status.state === "failed" && "text-missing")} role="status">
+          <span key={heading} className="slide-in inline-block [--from-x:0] [--from-y:10px]">{heading}</span>
+        </h2>
+        {running && status.last_message && (
+          <p className="mt-2 line-clamp-2 break-words text-ink-soft">{status.last_message}</p>
+        )}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left Column: Progress */}
-        <div className="glass-card flex flex-col gap-4 p-6 lg:col-span-5">
-          <h3 className="text-sm font-semibold uppercase tracking-wider text-white/50">Current Progress</h3>
-          
-          <div className="flex flex-col gap-1">
-            <span className="text-xs text-white/50">Stage</span>
-            <span className="text-lg font-medium text-primary capitalize">{status.current_stage.replace(/_/g, " ")}</span>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <div className="flex justify-between text-xs text-white/50">
-              <span>Progress</span>
-              <span>{status.progress_percent.toFixed(1)}%</span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-              <div
-                className="h-full bg-primary transition-all duration-500"
-                style={{ width: `${status.progress_percent}%` }}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4 pt-4">
-            <div className="flex flex-col gap-1 rounded-lg border border-white/10 bg-white/5 p-3">
-              <span className="text-xs text-white/50">Pages</span>
-              <span className="text-xl">{status.pages_completed} / {status.pages_total}</span>
-            </div>
-            <div className="flex flex-col gap-1 rounded-lg border border-white/10 bg-white/5 p-3">
-              <span className="text-xs text-white/50">Claims</span>
-              <span className="text-xl">{status.claims_extracted}</span>
-            </div>
-            <div className="flex flex-col gap-1 rounded-lg border border-white/10 bg-white/5 p-3">
-              <span className="text-xs text-white/50">Validated</span>
-              <span className="text-xl">{status.validated_claims}</span>
-            </div>
-            <div className="flex flex-col gap-1 rounded-lg border border-white/10 bg-white/5 p-3">
-              <span className="text-xs text-white/50">Round</span>
-              <span className="text-xl">{status.current_round ?? "-"} / {status.total_rounds ?? "-"}</span>
-            </div>
-            {status.total_chunks != null && (
-              <div className="flex flex-col gap-1 rounded-lg border border-white/10 bg-white/5 p-3">
-                <span className="text-xs text-white/50">Chunks</span>
-                <span className="text-xl">{status.current_chunk ?? "-"} / {status.total_chunks}</span>
-              </div>
-            )}
-          </div>
-
-          <div className="mt-4 flex flex-col gap-1">
-            <span className="text-xs text-white/50">System Load</span>
-            <div className="flex justify-between text-xs">
-              <span>CPU: {status.cpu_percent.toFixed(1)}%</span>
-              <span>RAM: {status.memory_mb.toFixed(0)} MB</span>
-            </div>
-          </div>
+        <div
+          role="progressbar"
+          aria-label="Research progress"
+          aria-valuenow={Math.round(status.progress_percent)}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="mt-6 h-5 overflow-hidden rounded-sm bg-surface"
+        >
+          <div
+            className={cn("h-full transition-[width] duration-700", status.state === "failed" ? "bg-missing-wash" : "bg-marker")}
+            style={{ width: `${status.progress_percent}%` }}
+          />
         </div>
 
-        {/* Right Column: Timeline */}
-        <div className="glass-card flex h-[400px] flex-col gap-4 p-6 lg:col-span-7">
-          <h3 className="text-sm font-semibold uppercase tracking-wider text-white/50">Live Events</h3>
-          <div ref={eventsListRef} className="flex-1 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-white/10">
-            <div className="flex flex-col gap-2">
-              {events.map((evt, idx) => (
-                <div key={evt.id || idx} className="flex gap-4 text-xs border-l-2 border-white/10 pl-3 py-1 hover:border-primary/50 transition-colors">
-                  <span className="shrink-0 text-white/40">{formatTime(evt.timestamp)}</span>
-                  <div className="flex flex-col">
-                    <span className="font-medium text-white/80">
-                      {evt.event_type.replace(/_/g, " ").toUpperCase()} 
-                      <span className="text-white/40 font-normal ml-2 capitalize">({evt.stage})</span>
-                    </span>
-                    {evt.message && <span className="text-white/60 mt-0.5">{evt.message}</span>}
-                  </div>
-                </div>
-              ))}
+        <dl className="mt-6 grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-4">
+          {facts.map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-sm text-ink-soft">{label}</dt>
+              <dd className="text-2xl font-bold tabular-nums tracking-tight">{value}</dd>
             </div>
-          </div>
-        </div>
-      </div>
+          ))}
+        </dl>
 
-      {/* Middle: Current Action */}
-      {(status.current_url || status.last_message) && (
-        <div className="glass-card flex flex-col gap-2 p-6">
-          <h3 className="text-sm font-semibold uppercase tracking-wider text-white/50">Current Execution State</h3>
-          {status.last_message && (
-            <span className="text-sm text-white/90">{status.last_message}</span>
-          )}
-          {status.current_url && (
-            <span className="break-all text-xs text-primary">{status.current_url}</span>
-          )}
-        </div>
-      )}
-
-      {/* Bottom: Metrics */}
-      <div className="glass-card flex flex-col gap-4 p-6">
-        <h3 className="text-sm font-semibold uppercase tracking-wider text-white/50">Research Metrics</h3>
-        {metrics ? (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-white/50">Total Duration</span>
-              <span>{(metrics.total_duration_ms / 1000).toFixed(1)}s</span>
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-white/50">LLM Calls</span>
-              <span>{metrics.llm_calls}</span>
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-white/50">Tokens Input</span>
-              <span>{metrics.total_input_tokens.toLocaleString()}</span>
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-white/50">Tokens Output</span>
-              <span>{metrics.total_output_tokens.toLocaleString()}</span>
-            </div>
-          </div>
+        <h3 className="mt-10 text-lg font-bold tracking-tight">Pages it opened</h3>
+        {pages.length > 0 ? (
+          <ul className="mt-3 flex flex-wrap gap-1.5">
+            {pages.map(([url, readable]) => (
+              <li key={url}>
+                <a
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={readable === false ? `Could not read ${url}` : url}
+                  className={cn(
+                    "slide-in block rounded-sm px-2 py-1 text-[15px] transition-colors duration-500 [--from-x:0] [--from-y:8px] font-medium hover:underline hover:underline-offset-4",
+                    readable === null && "working bg-surface text-ink-soft",
+                    readable === true && "bg-confirmed-wash text-confirmed",
+                    readable === false && "bg-missing-wash text-missing line-through"
+                  )}
+                >
+                  {siteOf(url)}
+                </a>
+              </li>
+            ))}
+          </ul>
         ) : (
-          <div className="text-xs text-white/40">Waiting for metrics...</div>
+          <p className="mt-2 text-ink-soft">None yet.</p>
         )}
       </div>
+
+      <aside className="min-w-0">
+        <h3 className="text-lg font-bold tracking-tight">{running ? "What it is doing" : "What it did"}</h3>
+        <div ref={eventsListRef} tabIndex={0} aria-label="Recent steps" className="mt-3 h-[420px] overflow-y-auto rounded-xl bg-surface p-4">
+          <ol className="grid gap-3 text-sm">
+            {log.map((event, idx) => (
+              <li key={event.id || idx} className="grid grid-cols-[4.75rem_minmax(0,1fr)] gap-2">
+                <time className="tabular-nums text-ink-soft">
+                  {parseTime(event.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}
+                </time>
+                <span className="break-words">{event.message}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+        {metrics && (
+          <p className="mt-4 text-sm leading-relaxed text-ink-soft">
+            {Math.round(metrics.total_duration_ms / 60000)} minutes, {metrics.llm_calls.toLocaleString()} model calls,{" "}
+            {(metrics.total_input_tokens + metrics.total_output_tokens).toLocaleString()} tokens, all on this
+            computer. CPU {status.cpu_percent.toFixed(0)}%, memory {(status.memory_mb / 1024).toFixed(1)} GB.
+          </p>
+        )}
+      </aside>
     </div>
   );
 }
