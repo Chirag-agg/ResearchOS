@@ -33,6 +33,15 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "ANSWER_PASSAGES_PER_SECTION": 10,
         "PROMPT_CLAIM_BUDGET": 200,
         "VALIDATION_BATCH_SIZE": 12,
+        "AGENT_PARALLEL_TASKS": 8,
+        "AGENT_PLANNED_TASKS": 8,
+        "AGENT_MAX_TASKS": 40,
+        "AGENT_ROUNDS": 6,
+        "AGENT_STEPS_PER_TASK": 12,
+        "AGENT_PAGES_PER_STEP": 4,
+        "AGENT_PASSAGES_PER_PAGE": 10,
+        "AGENT_FACTS_FOR_ANSWER": 80,
+        "AGENT_REPORT_SECTIONS": 12,
     },
 }
 
@@ -55,6 +64,10 @@ class Settings(BaseSettings):
     # OpenAI-compatible server, used when LLM_BACKEND=openai
     OPENAI_BASE_URL: str = "http://localhost:8000/v1"
     OPENAI_API_KEY: str = ""
+    # Reasoning models on vLLM or SGLang: true or false switches their thinking on or off, unset leaves the
+    # model's default. Thinking counts towards the output limit, so this many tokens are added for it.
+    LLM_THINKING: Optional[bool] = None
+    LLM_THINKING_TOKENS: int = 8000
 
     # Ollama
     OLLAMA_API_URL: str = "http://localhost:11434"
@@ -120,6 +133,24 @@ class Settings(BaseSettings):
     CONFIDENCE_THRESHOLD: float = 0.8
     # Verified claims included in knowledge-graph and gap-analysis prompts (bounded by context length)
     PROMPT_CLAIM_BUDGET: int = 60
+
+    # Research agent (research_agent.py): it plans tasks and decides for itself what to search and open
+    AGENT_PARALLEL_TASKS: int = 2
+    AGENT_PLANNED_TASKS: int = 5
+    AGENT_MAX_TASKS: int = 12
+    AGENT_ROUNDS: int = 3
+    # Search or open decisions per task, and pages opened at each
+    AGENT_STEPS_PER_TASK: int = 4
+    AGENT_PAGES_PER_STEP: int = 2
+    # Passages (about 1,200 characters each) of a page shown to the model
+    AGENT_PASSAGES_PER_PAGE: int = 5
+    # A task ends early once this many pages answer it
+    AGENT_SOURCES_PER_TASK: int = 2
+    AGENT_FACTS_FOR_ANSWER: int = 30
+    AGENT_REPORT_SECTIONS: int = 6
+    # After this, no new searches start and the answer is written from what was found
+    AGENT_TIME_LIMIT_MINUTES: int = 60
+    AGENT_SEARCH_TIMEOUT_SECONDS: float = 60.0
 
     # Answer synthesis
     ANSWER_MAX_PASSAGES: int = 12

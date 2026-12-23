@@ -1,5 +1,5 @@
 from uuid import UUID
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import field_validator
 from sqlmodel import SQLModel, Field
 from app.models.claim import ClaimRead
@@ -29,6 +29,8 @@ class IterativeResearchRequest(SQLModel):
     max_rounds: Optional[int] = Field(default=None, ge=1, le=10)
     confidence_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     session_id: Optional[UUID] = None
+    # "pipeline" runs fixed steps each round; "agent" decides for itself what to search next
+    engine: Literal["pipeline", "agent"] = "pipeline"
 
     @field_validator("question")
     @classmethod

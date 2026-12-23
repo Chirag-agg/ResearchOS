@@ -3,6 +3,7 @@ import datetime
 import logging
 import math
 import re
+import threading
 import time
 import urllib.parse
 import uuid
@@ -31,6 +32,7 @@ NON_TEXT_DOMAINS = {
 
 # Loaded cross-encoders, shared across runs (loading takes several seconds)
 _ENCODER_CACHE: dict = {}
+_ENCODER_LOCK = threading.Lock()
 
 # Pages shorter than this are treated as failed extractions
 MIN_CONTENT_CHARS = 400
@@ -160,6 +162,11 @@ class RetrievalPipeline:
         self._cross_encoder_failed = False
 
     def _get_cross_encoder(self):
+        # Loading takes half a minute, so parallel searches must wait for one load, not each start their own
+        with _ENCODER_LOCK:
+            return self._load_cross_encoder()
+
+    def _load_cross_encoder(self):
         if self._cross_encoder is None and not self._cross_encoder_failed and self.reranker_model:
             try:
                 self._cross_encoder = _ENCODER_CACHE.get(self.reranker_model)
@@ -280,6 +287,23 @@ class RetrievalPipeline:
             pool=pool
         )
 
+    async def warm_up(self) -> None:
+        """Load the reranker now, so the first search does not wait for it."""
+        await asyncio.to_thread(self._get_cross_encoder)
+
+    async def search(self, query: str, question: str, top_k: int = 10) -> List[SearchCandidate]:
+        """One search, ranked by relevance to the question. Opens nothing."""
+        self.decisions = []
+        candidates, _ = await self._gather_candidates([query])
+        unique, _ = self._deduplicate([c for c in candidates if not _is_non_text(c.url)])
+        ranked = self._rank_candidates(unique, top_k=30, question=question)
+        ranked = await asyncio.to_thread(self._cross_encode, ranked, [query], question)
+        return self._diversify(ranked)[:top_k]
+
+    async def fetch(self, candidates: List[SearchCandidate], telemetry=None, session_id=None) -> List[FetchedPage]:
+        """Open the given results. Pages that cannot be read are left out."""
+        return await self._fetch_pages(candidates, telemetry, session_id)
+
     async def _gather_candidates(self, queries: List[str]) -> tuple[List[SearchCandidate], dict]:
         """Queries all connectors in parallel for all queries."""
         tasks = []
@@ -299,6 +323,8 @@ class RetrievalPipeline:
             if isinstance(res, Exception):
                 logger.error(f"Connector {c_name} failed: {res}")
             elif isinstance(res, list):
+                # Some engines return links without a site, which can never be opened
+                res = [c for c in res if _domain(c.url)]
                 # Connectors return results best-first. Rank position is comparable across
                 # connectors, unlike their raw scores (arXiv / Semantic Scholar return none).
                 for position, candidate in enumerate(res):

@@ -569,36 +569,3 @@ async def generate_deployment_runbook(
     except Exception as e:
         logger.error(f"Failed to generate runbook: {e}")
         return f"# Deployment Runbook for {target_cloud}\n\nFailed to generate: {e}"
-
-@router.get(
-    "/research/{session_id}/sources",
-    response_model=List[FetchedPageRead],
-    status_code=status.HTTP_200_OK,
-    summary="Get all fetched pages/sources for a session"
-)
-async def get_session_sources(
-    session_id: str,
-    fetched_page_repo: FetchedPageRepository = Depends(get_fetched_page_repository),
-) -> List[FetchedPageRead]:
-    try:
-        from uuid import UUID
-        session_uuid = UUID(session_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid UUID format")
-        
-    pages = await fetched_page_repo.get_by_session(session_uuid)
-    return [
-        FetchedPageRead(
-            url=fp.url,
-            canonical_url=fp.canonical_url,
-            title=fp.title,
-            content_preview=fp.content[:500] if fp.content else "",
-            content_hash=fp.content_hash,
-            content_length=fp.content_length,
-            extraction_quality_score=fp.extraction_quality_score,
-            fetch_status=fp.fetch_status,
-            error_message=fp.error_message,
-        )
-        for fp in pages
-    ]
-

@@ -179,13 +179,31 @@ npm run dev
 
 Set `NEXT_PUBLIC_API_URL` in `frontend/.env.local` if the API is not on `http://localhost:8000`. The session page opens on live progress and switches to the **Answer** tab when the answer is ready.
 
+### Research agent
+
+The **Agent** mode on the home page (or `"engine": "agent"` in the API request) replaces the fixed rounds with an agent that decides what to do next:
+
+1. A planner splits the question into tasks.
+2. Researchers work on the tasks in parallel. Each one searches, chooses which results to open, notes facts with word-for-word quotes, and searches again if its task is not answered.
+3. A review updates which tasks are answered and adds new ones for the gaps, using names and details found so far. This is how questions that need several steps get answered.
+4. Every fact is checked against its quote, and the quote must be on the page.
+5. A question with one short answer gets that answer, its evidence and a confidence level. If confidence is low, the researchers go out again. Other questions get a cited report.
+
+The `AGENT_*` settings in `app/core/config.py` control how much it searches. For reasoning models on vLLM or SGLang, `LLM_THINKING` turns their thinking on or off.
+
 ### Find every mention
 
-`/mentions` in the web UI (linked from the home page) lists the websites that mention a name or phrase. It is separate from research and needs only SearXNG, not a language model. It runs many variations of the search (topics, languages, site types, and words often seen next to the term), follows each one several result pages deep, and opens up to 5 pages per site to check that the term is there. Results show the matching passage and can be downloaded as CSV.
+`/mentions` in the web UI (linked from the home page) lists the websites that mention a name or phrase. It is separate from research. It looks in three places, side by side:
 
-- **Confirmed** means a page was opened and contains the term. **In search preview only** means the page could not be read, needs JavaScript, or was past the 5-page limit, but the search engine's preview shows the term.
-- It stops when new searches stop finding new sites, or at the limit for the chosen depth: 40, 250 or 1,000 result pages.
-- It cannot list every website. Engines cap their results, much of the web is not indexed, and engines block clients that search a lot; the page says which ones had problems. If it ends because engines stopped returning results, wait a few hours and try again.
+1. **Search engines**, through SearXNG: many variations of the search (topics, languages, site types, and words often seen next to the term), several result pages deep.
+2. **Open data sources** with public APIs: Hacker News, Stack Exchange, GitHub, OpenAlex and GDELT news.
+3. **Links on pages already confirmed**, up to 4 hops away. This part needs no search engine, so it carries on when the engines block us.
+
+It opens up to 3 pages per site to check that the term is there. At the end, the local model reads one passage per site and hides sites that use the name for something else; they stay one click away, and you can turn this off. Results show the matching passage and can be downloaded as CSV.
+
+- **Confirmed** means a page was opened and contains the term. **Not opened** means the page could not be read, needs JavaScript, or was past the 3-page limit, but the search preview or a link to the page shows the term.
+- It stops when new searches stop finding new sites, or at the limit for the chosen depth: 40, 250 or 1,000 result pages, and 300, 3,000 or 15,000 followed links.
+- It cannot list every website. Engines cap their results, much of the web is not indexed, and engines block clients that search a lot; the page says which ones had problems. If it ends because engines stopped returning results, the list is probably missing sites.
 - `MENTION_EXTRA_ENGINES` lists extra SearXNG engines used only here. Your search term is sent to each of them, including Yandex and Naver; remove any you do not want.
 
 API docs are at `/docs` while the server runs. The main endpoints:
@@ -239,6 +257,17 @@ python -m benchmarks.run --dataset benchmarks/datasets/core
 | `result_diversity` | Distinct domains among the pages read |
 | `connector_performance` | Share of search connectors that returned results |
 
+To compare the two research engines, add `--engine agent` or `--engine pipeline`.
+
+`benchmarks/public.py` scores the system on public question sets, SimpleQA (short facts) and BrowseComp (facts that are very hard to find), so results can be set against published ones:
+
+```bash
+python -m benchmarks.public --download
+python -m benchmarks.public simpleqa --limit 20 --system agent
+```
+
+`--system model` answers without searching, which shows how much the research adds. The language model grades the answers, so use a strong `--grader` and the full set (`--limit 0`) before comparing with published numbers.
+
 Matching is lexical, so scores are reproducible. Use them to compare configurations and models against each other, not as absolute grades. Each run writes a report under `benchmarks/results/`, and a suite summary with mean scores is written next to them.
 
 ---
@@ -256,7 +285,11 @@ app/
     ├── iterative_coordinator.py  the research loop
     ├── llm.py                    planning and generic generation (Ollama)
     ├── retrieval_pipeline.py     search, ranking, reranking and fetching
+    ├── research_agent.py         the agent: plan, search, check, review, answer
+    ├── agent_runner.py           saves an agent run and reports its progress
     ├── mention_finder.py         finds the sites that mention a term
+    ├── mention_sources.py        open data sources it asks directly
+    ├── mention_meaning.py        spots sites that mean something else by the name
     ├── connectors/               SearXNG, arXiv, Semantic Scholar
     ├── scraper.py                Playwright + Trafilatura, PDFs via pypdf
     ├── claim_extractor.py        claims with verbatim evidence

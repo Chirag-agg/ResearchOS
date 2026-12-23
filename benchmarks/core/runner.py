@@ -4,7 +4,8 @@ import time
 
 from app.core.db import async_session_maker, init_db
 from app.events.bus import EventBus
-from app.services.research_factory import build_iterative_coordinator, build_scraper
+from app.services.agent_runner import run_agent_session
+from app.services.research_factory import build_iterative_coordinator, build_retrieval_pipeline, build_scraper
 from app.services.telemetry import TelemetryService
 
 from app.repositories.answer import AnswerRepository
@@ -26,8 +27,9 @@ class BenchmarkRunner:
     exactly what users get.
     """
 
-    def __init__(self, run_id: str, collector: BenchmarkCollector):
+    def __init__(self, run_id: str, collector: BenchmarkCollector, engine: str = "pipeline"):
         self.run_id = run_id
+        self.engine = engine
         self.collector = collector
 
     async def run(self, dataset: BenchmarkDataset):
@@ -36,6 +38,7 @@ class BenchmarkRunner:
 
         logger.info(f"Starting benchmark for dataset {dataset.dataset_id}")
         self.collector.collect("config_snapshot", {
+            "engine": self.engine,
             "model": settings.LLM_MODEL,
             "max_rounds": settings.MAX_RESEARCH_ROUNDS,
             "confidence_threshold": settings.CONFIDENCE_THRESHOLD,
@@ -66,17 +69,10 @@ class BenchmarkRunner:
                 run_outcome = {"status": "failed", "error": None}
                 started = time.perf_counter()
                 try:
-                    result = await coordinator.run_iterative_research(
-                        session_id=session_id,
-                        question=dataset.question,
-                    )
-                    run_outcome.update({
-                        "status": "completed",
-                        "rounds_executed": result.rounds_executed,
-                        "stopped_reason": result.stopped_reason,
-                        "final_coverage": result.final_coverage_score,
-                        "sub_questions": result.sub_questions,
-                    })
+                    if self.engine == "agent":
+                        await self._run_agent(db_session, session_id, dataset.question, scraper, coordinator, run_outcome)
+                    else:
+                        await self._run_pipeline(coordinator, session_id, dataset.question, run_outcome)
                 except Exception as e:
                     logger.error(f"Benchmark run failed during execution: {e}", exc_info=True)
                     run_outcome["error"] = str(e)
@@ -122,3 +118,30 @@ class BenchmarkRunner:
             f"Finished benchmark {dataset.dataset_id}: {len(self.collector.artifacts.get('fetched_pages', []))} pages, "
             f"{len(self.collector.artifacts.get('validated_claims', []))} validated claims."
         )
+
+    @staticmethod
+    async def _run_pipeline(coordinator, session_id, question: str, run_outcome: dict) -> None:
+        result = await coordinator.run_iterative_research(session_id=session_id, question=question)
+        run_outcome.update({
+            "status": "completed",
+            "rounds_executed": result.rounds_executed,
+            "stopped_reason": result.stopped_reason,
+            "final_coverage": result.final_coverage_score,
+            "sub_questions": result.sub_questions,
+        })
+
+    @staticmethod
+    async def _run_agent(db_session, session_id, question: str, scraper, coordinator, run_outcome: dict) -> None:
+        result = await run_agent_session(
+            db_session, question, session_id, build_retrieval_pipeline(scraper),
+            event_bus=EventBus(), telemetry=TelemetryService(session_maker=async_session_maker),
+        )
+        # The evaluators read the claims from the coordinator
+        coordinator.accumulated_validated_claims = result.findings
+        run_outcome.update({
+            "status": "completed",
+            "rounds_executed": result.rounds,
+            "stopped_reason": result.stopped_reason,
+            "final_coverage": result.coverage,
+            "sub_questions": [t.question for t in result.tasks],
+        })

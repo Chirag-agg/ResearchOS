@@ -16,7 +16,8 @@ from app.models.coordinator import (
 from app.repositories.answer import AnswerRepository
 from app.repositories.session import SessionRepository
 from app.services.iterative_coordinator import IterativeResearchCoordinator, IterativeCoordinatorError
-from app.services.research_factory import build_iterative_coordinator, build_scraper
+from app.services.agent_runner import run_agent_session
+from app.services.research_factory import build_iterative_coordinator, build_retrieval_pipeline, build_scraper
 from app.api.deps import get_db, get_event_bus, get_iterative_research_coordinator, get_session_repository
 
 logger = logging.getLogger(__name__)
@@ -34,10 +35,17 @@ async def _run_iterative_research_background(
     confidence_threshold: float | None,
     event_bus,
     telemetry,
+    engine: str = "pipeline",
 ) -> None:
     scraper = build_scraper()
     try:
         async with async_session_maker() as session:
+            if engine == "agent":
+                await run_agent_session(
+                    session, question, session_id, build_retrieval_pipeline(scraper),
+                    event_bus=event_bus, telemetry=telemetry, max_rounds=max_rounds,
+                )
+                return
             coordinator = build_iterative_coordinator(
                 db_session=session,
                 event_bus=event_bus,
@@ -138,6 +146,7 @@ async def start_iterative_research_loop(
             confidence_threshold=payload.confidence_threshold,
             event_bus=event_bus,
             telemetry=telemetry,
+            engine=payload.engine,
         )
     )
     _background_tasks.add(task)

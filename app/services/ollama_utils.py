@@ -94,6 +94,10 @@ def to_openai_request(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
     if "num_predict" in options:
         request["max_tokens"] = options["num_predict"]
+        if settings.LLM_THINKING:
+            request["max_tokens"] += settings.LLM_THINKING_TOKENS
+    if settings.LLM_THINKING is not None:
+        request["chat_template_kwargs"] = {"enable_thinking": settings.LLM_THINKING}
     fmt = payload.get("format")
     if isinstance(fmt, dict):
         request["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "schema": fmt}}

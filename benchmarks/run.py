@@ -17,7 +17,7 @@ from benchmarks.core.reporter import BenchmarkReporter
 from benchmarks.evaluators import default_evaluators
 
 
-async def run_one(dataset_path: Path, output_dir: Path, suite_id: str) -> dict:
+async def run_one(dataset_path: Path, output_dir: Path, suite_id: str, engine: str) -> dict:
     dataset = load_dataset(dataset_path)
     run_id = f"run_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
 
@@ -25,7 +25,7 @@ async def run_one(dataset_path: Path, output_dir: Path, suite_id: str) -> dict:
     print(f"Question: {dataset.question}")
 
     collector = BenchmarkCollector(run_id, output_dir)
-    await BenchmarkRunner(run_id, collector).run(dataset)
+    await BenchmarkRunner(run_id, collector, engine).run(dataset)
     collector.archive()
 
     reporter = BenchmarkReporter(run_id, output_dir)
@@ -48,6 +48,8 @@ async def main():
         help="A YAML dataset file, or a directory of them (e.g. benchmarks/datasets/core).",
     )
     parser.add_argument("--output", default="benchmarks/results", help="Directory to store benchmark outputs.")
+    parser.add_argument("--engine", choices=["pipeline", "agent"], default="pipeline",
+                        help="Fixed research rounds, or the agent that chooses its own searches.")
     args = parser.parse_args()
 
     dataset_path = Path(args.dataset)
@@ -68,7 +70,7 @@ async def main():
 
     results = []
     for path in dataset_files:
-        results.append(await run_one(path, output_dir, suite_id))
+        results.append(await run_one(path, output_dir, suite_id, args.engine))
 
     # Mean score per evaluator across all questions
     names = list(results[0]["scores"].keys())
@@ -80,7 +82,7 @@ async def main():
         print(f"  {n.ljust(width)}  {means[n]:.3f}")
 
     summary_path = output_dir / f"{suite_id}_summary.json"
-    summary_path.write_text(json.dumps({"suite_id": suite_id, "mean_scores": means, "runs": results}, indent=2))
+    summary_path.write_text(json.dumps({"suite_id": suite_id, "engine": args.engine, "mean_scores": means, "runs": results}, indent=2))
     print(f"\nSummary written to {summary_path}")
 
 

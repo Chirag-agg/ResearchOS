@@ -13,6 +13,8 @@ from urllib.parse import urlparse, urlunparse, parse_qs, urlencode
 from playwright.async_api import async_playwright, Browser, BrowserContext
 
 logger = logging.getLogger(__name__)
+# pypdf logs every odd font in every PDF
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 
 # --- Tracking parameters stripped when computing canonical URLs ---

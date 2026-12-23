@@ -45,3 +45,7 @@ htmlcov/
 architecture_specification.md
 walkthrough.md
 
+
+# Public benchmark questions (downloaded, must not be republished) and results
+benchmarks/datasets/public/
+benchmarks/results/
