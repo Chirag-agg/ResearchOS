@@ -14,6 +14,8 @@ import type {
 import type { ReasoningResponse } from "@/types/reasoning";
 import type { MentionDepth, MentionResults, MentionSearch } from "@/types/mentions";
 
+import type { SourceGraph } from "@/types/source-graph";
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const REQUEST_TIMEOUT_MS = 120_000;
 
@@ -231,6 +233,22 @@ export async function getResearchKnowledge(
   }
 
   return (await parseJsonResponse(response)) as KnowledgeGraphResponse;
+}
+
+export async function getSourceGraph(sessionId: string): Promise<SourceGraph> {
+  const response = await fetch(`${getApiBaseUrl()}/api/v1/research/${sessionId}/graph`, {
+    headers: { Accept: "application/json" },
+  });
+
+  if (!response.ok) {
+    const data = await parseJsonResponse(response).catch(() => null);
+    throw new ApiError(
+      extractErrorMessage(data, `Failed to fetch the source graph (${response.status})`),
+      response.status
+    );
+  }
+
+  return (await parseJsonResponse(response)) as SourceGraph;
 }
 
 export async function getResearchReasoning(

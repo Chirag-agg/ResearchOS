@@ -9,7 +9,7 @@ duplicates when they are similar *and* mention the same numbers.
 """
 import logging
 import re
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from app.core.config import settings
 
@@ -72,3 +72,20 @@ def keep_distinct(
         if not (repeats_stated or repeats_kept):
             kept.append(i)
     return kept
+
+
+def matching_statements(texts: Sequence[str], threshold: float = 0.82) -> List[Tuple[int, int]]:
+    """
+    Pairs of statements that say the same thing: similar in meaning and with the same numbers. Empty
+    when no embedding model is available. Blocking; call from a worker thread.
+    """
+    model = _model() if len(texts) > 1 else None
+    if model is None:
+        return []
+    vectors = model.encode(list(texts), normalize_embeddings=True)
+    similar = vectors @ vectors.T
+    numbers = [_numbers(t) for t in texts]
+    return [
+        (i, j) for i in range(len(texts)) for j in range(i + 1, len(texts))
+        if similar[i, j] >= threshold and numbers[i] == numbers[j]
+    ]

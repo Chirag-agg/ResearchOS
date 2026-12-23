@@ -304,17 +304,3 @@
     animation: none !important;
   }
 }
-
-/* The graph library's zoom buttons, in the app's colours */
-.react-flow .react-flow__controls {
-  box-shadow: none;
-}
-.react-flow .react-flow__controls-button {
-  background: var(--surface);
-  border-color: var(--line);
-  fill: var(--ink);
-}
-.react-flow .react-flow__controls-button:hover {
-  background: var(--marker);
-  fill: var(--marker-ink);
-}

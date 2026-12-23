@@ -13,9 +13,7 @@ import { getResearchAnswer, getResearchKnowledge, getResearchMetrics, getResearc
 import { parseTime } from "@/lib/format";
 import type { TelemetryEventRead, ResearchMetrics, ResearchAnswer } from "@/types/research";
 import type { KnowledgeGraphResponse, ResearchSourceRead } from "@/types/workspace";
-import dynamic from "next/dynamic";
-
-const KnowledgeGraphWorkspace = dynamic(() => import("./knowledge/KnowledgeGraphWorkspace").then((m) => m.KnowledgeGraphWorkspace), { ssr: false });
+import { SourceGraphView } from "./knowledge/SourceGraphView";
 import { SlidingMarker } from "@/components/motion/SlidingMarker";
 import { cn } from "@/lib/utils";
 
@@ -126,19 +124,15 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
     }, [filteredSources, selectedSourceId]);
 
     const selectedSource = filteredSources.find((source) => source.page_id === selectedSourceId) ?? filteredSources[0] ?? sources[0] ?? null;
-    const knowledgeNodeMap = useMemo(
-        () => new Map((knowledge?.nodes ?? []).map((node) => [node.id, node])),
-        [knowledge]
-    );
 
     const sessionFinished = timeline.some(
         (event) => event.stage === "session" && (event.event_type === "completed" || event.event_type === "failed")
     );
 
 
-    // The agent works from facts, not a knowledge graph, so those two views have nothing to show for it
-    const hasGraph = (knowledge?.nodes?.length ?? 0) > 0;
-    const tabs = TABS.filter((tab) => hasGraph || !sessionFinished || (tab.id !== "knowledge" && tab.id !== "reasoning"));
+    // The agent has no rounds to explain, so that view has nothing to show for it
+    const hasRounds = (knowledge?.nodes?.length ?? 0) > 0;
+    const tabs = TABS.filter((tab) => hasRounds || !sessionFinished || tab.id !== "reasoning");
 
     if (error) {
         return <p className="text-missing">{error}</p>;
@@ -202,15 +196,7 @@ export function ResearchWorkspace({ sessionId }: ResearchWorkspaceProps) {
                 </div>
             )}
 
-            {activeTab === "knowledge" && (
-                <div className="space-y-6">
-                    {knowledge ? (
-                        <KnowledgeGraphWorkspace sessionId={sessionId} knowledge={knowledge} sources={sources} />
-                    ) : (
-                        <div className="rounded-xl bg-surface p-8 text-ink-soft">No knowledge graph has been built yet for this session.</div>
-                    )}
-                </div>
-            )}
+            {activeTab === "knowledge" && <SourceGraphView sessionId={sessionId} live={!sessionFinished} />}
 
             {activeTab === "reasoning" && <ReasoningWorkspace sessionId={sessionId} />}
 
