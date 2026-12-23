@@ -1,6 +1,7 @@
 """The graph of how sources connect must only show what the pages really say."""
 import asyncio
 import json
+import time
 import uuid
 
 import pytest
@@ -71,6 +72,16 @@ def test_links_between_sites_are_found_and_menus_ignored(tmp_path):
     saved.write_text('<a class="x" href="https://b.com/p/?utm_source=z">B</a><a href="/other">Menu</a>', encoding="utf-8")
     pages = [source("a", "Text.", html_path=str(saved)), source("b", "Text."), source("c", "Text.", url="https://a.com/other")]
     assert build_source_graph(pages, QUESTION).links == [("a", "b")]
+
+
+@pytest.mark.parametrize("html", ["<a " * 200_000, '<a href="' * 60_000, "<div>" * 60_000, "", "\x00", "<!-- "],
+                         ids=["open tags", "open links", "deep", "empty", "null", "comment"])
+def test_hostile_pages_do_not_hold_up_the_graph(tmp_path, html):
+    saved = tmp_path / "a.html"
+    saved.write_text(html, encoding="utf-8")
+    started = time.perf_counter()
+    assert build_source_graph([source("a", "Text.", html_path=str(saved)), source("b", "Text.")], QUESTION).links == []
+    assert time.perf_counter() - started < 5
 
 
 def test_only_different_sites_that_mean_the_same_agree(monkeypatch):

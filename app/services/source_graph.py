@@ -11,7 +11,6 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urljoin, urlparse
 
@@ -25,6 +24,9 @@ TOPICS_PER_SOURCE = 5
 MAX_SHARE = 0.7
 MAX_AGREEMENTS_PER_PAIR = 5
 MAX_PAGE_CHARS = 120_000
+# Saved pages can be any size, and only their links are wanted
+MAX_HTML_CHARS = 3_000_000
+MAX_LINKS_PER_PAGE = 5_000
 
 Key = Tuple[str, ...]
 
@@ -251,18 +253,28 @@ def _choose_topics(
     return chosen
 
 
+def _hrefs(html_path: Optional[str]) -> List[str]:
+    """Link addresses in a saved page. A parser takes time in step with the page's size, whatever is in it."""
+    from lxml import etree, html
+
+    if not html_path:
+        return []
+    try:
+        with open(html_path.replace("\\", "/"), encoding="utf-8", errors="ignore") as file:
+            root = html.document_fromstring(file.read(MAX_HTML_CHARS).encode("utf-8"), parser=html.HTMLParser(encoding="utf-8"))
+    except (OSError, ValueError, etree.LxmlError):
+        return []
+    return [str(href) for href in root.xpath("//a/@href")[:MAX_LINKS_PER_PAGE]]
+
+
 def _links_between(sources: Sequence[Source]) -> List[Tuple[str, str]]:
     by_url = {canonicalize_url(s.url): s.id for s in sources}
     site_of = {s.id: _site(s.url) for s in sources}
     links: Set[Tuple[str, str]] = set()
     for source in sources:
-        try:
-            html = Path(source.html_path.replace("\\", "/")).read_text(encoding="utf-8", errors="ignore") if source.html_path else ""
-        except OSError:
-            continue
-        for href in re.findall(r"""<a\s[^>]*?href=["']([^"'#][^"']*)""", html, re.I):
+        for href in _hrefs(source.html_path):
             try:
-                target = by_url.get(canonicalize_url(urljoin(source.url, href.replace("&amp;", "&"))))
+                target = by_url.get(canonicalize_url(urljoin(source.url, href.strip())))
             except ValueError:
                 continue
             # Links inside one site are mostly menus
