@@ -1,6 +1,9 @@
 """
 Finds as many websites as possible that mention a term.
 
+It looks in three places: search engines, open data sources with their own APIs (mention_sources.py), and
+the links on pages already confirmed to mention the term, which need no search engine at all.
+
 The research loop reads a few good pages to answer a question. This does the opposite: it runs many
 variations of a search, follows each one several result pages deep, and opens every page found to
 check that the term is really there. It needs no language model.
@@ -10,6 +13,7 @@ The search ends when new queries stop turning up new sites, or when its budget r
 """
 import asyncio
 import io
+import itertools
 import ipaddress
 import json
 import logging
@@ -17,32 +21,51 @@ import re
 import socket
 import time
 from collections import Counter, defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Deque, Dict, List, Optional, Sequence, Set, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
 from app.models.mention import MentionStatus
+from app.services.mention_sources import SOURCES
 from app.services.scraper import ScraperService
 
 logger = logging.getLogger(__name__)
-# pypdf logs every odd font in every PDF
-logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 MAX_HTML_BYTES = 3_000_000
 MAX_PDF_BYTES = 15_000_000
 MAX_PDF_PAGES = 20
 FETCH_TIMEOUT_SECONDS = 20.0
 EXCERPT_CHARS = 280
+USER_AGENT = "Mozilla/5.0 (compatible; MentionFinder/1.0)"
 # The goal is to list sites, so a few opened pages per site are enough. Without this, sites with
 # thousands of matching pages (arXiv for a paper) take up nearly all the checking time.
-PAGES_OPENED_PER_SITE = 5
+PAGES_OPENED_PER_SITE = 3
 PAGE_WORKERS = 16
 # Minimum gap between searches: engines block clients that ask too fast
 SEARCH_INTERVAL_SECONDS = 1.0
 SAVE_EVERY_PAGES = 20
 SAVE_EVERY_SECONDS = 2.0
+
+# Following links from confirmed pages
+MAX_HOPS = 4
+UNNAMED_LINKS_PER_PAGE = 60   # links whose text and address do not contain the term
+UNNAMED_LINKS_PER_SITE = 2
+# Give up on unnamed links once fewer than this many of the last ones opened contained the term
+FOLLOW_WINDOW, FOLLOW_MIN_HITS = 200, 4
+# On nearly every page and rarely about its subject; still opened when the link names the term
+BOILERPLATE_SITES = {
+    "facebook.com", "twitter.com", "x.com", "linkedin.com", "instagram.com", "pinterest.com", "tiktok.com",
+    "threads.net", "whatsapp.com", "api.whatsapp.com", "wa.me", "t.me", "telegram.me", "discord.gg", "discord.com",
+    "google.com", "policies.google.com", "support.google.com", "play.google.com", "accounts.google.com",
+    "fonts.googleapis.com", "apps.apple.com", "apple.com", "itunes.apple.com", "creativecommons.org", "w3.org",
+    "wordpress.org", "wordpress.com", "gravatar.com", "adobe.com", "get.adobe.com", "cloudflare.com",
+    "cookiedatabase.org", "onetrust.com", "web.archive.org", "archive.org", "gnu.org", "schema.org", "statuspage.io",
+}
+LATER_PAGES = 10  # added to the queue priority of a site's second and later pages
+# These only forward to the real page, whose site is the one that counts
+REDIRECT_SITES = {"doi.org", "dx.doi.org", "hdl.handle.net", "t.co", "bit.ly", "goo.gl", "tinyurl.com", "lnkd.in"}
 
 
 @dataclass(frozen=True)
@@ -50,12 +73,14 @@ class Depth:
     searches: int         # result pages requested from SearXNG in total
     pages_per_query: int
     related_queries: int  # queries built from words that appear next to the term
+    follow: int           # links from confirmed pages opened in total
+    source_pages: int     # result pages read from each open data source
 
 
 DEPTHS: Dict[str, Depth] = {
-    "quick": Depth(searches=40, pages_per_query=3, related_queries=6),
-    "deep": Depth(searches=250, pages_per_query=5, related_queries=30),
-    "max": Depth(searches=1000, pages_per_query=8, related_queries=120),
+    "quick": Depth(searches=40, pages_per_query=3, related_queries=6, follow=300, source_pages=1),
+    "deep": Depth(searches=250, pages_per_query=5, related_queries=30, follow=3000, source_pages=2),
+    "max": Depth(searches=1000, pages_per_query=8, related_queries=120, follow=15000, source_pages=5),
 }
 
 # Stop when this many queries in a row brought in fewer new sites than there were queries
@@ -99,6 +124,9 @@ class FoundPage:
     status: str = MentionStatus.UNREACHABLE.value
     excerpt: str = ""
     mention_count: int = 0
+    hop: int = 0          # links followed to get here; 0 for search results
+    named: bool = True    # False for followed links that do not themselves contain the term
+    links: List[Tuple[str, str]] = field(default_factory=list)  # (address, link text) on the page
 
 
 class TermMatcher:
@@ -195,7 +223,8 @@ async def _refuse_private_hosts(request: httpx.Request) -> None:
             raise httpx.ConnectError(f"Refusing non-public address for {host}")
 
 
-def _html_text(data: bytes, encoding: Optional[str]) -> str:
+def _read_html(data: bytes, encoding: Optional[str], base_url: str) -> Tuple[str, List[Tuple[str, str]]]:
+    """Visible text, and the page's links to other addresses."""
     from lxml import html as lxml_html
 
     parser = lxml_html.HTMLParser(encoding=encoding) if encoding else lxml_html.HTMLParser()
@@ -203,7 +232,16 @@ def _html_text(data: bytes, encoding: Optional[str]) -> str:
     for element in root.xpath("//script|//style|//noscript|//template|//svg"):
         element.drop_tree()
     # text() skips HTML comments, which itertext() would include
-    return " ".join(" ".join(root.xpath("//text()")).split())
+    text = " ".join(" ".join(root.xpath("//text()")).split())
+    links = []
+    for a in root.xpath("//a[@href]")[:2000]:
+        try:
+            url = urljoin(base_url, a.get("href").strip())
+        except ValueError:
+            continue
+        if url.startswith(("http://", "https://")):
+            links.append((url, " ".join(a.text_content().split())[:300]))
+    return text, links
 
 
 def _pdf_text(data: bytes) -> str:
@@ -227,12 +265,14 @@ class PageChecker:
     def __init__(self, matcher: TermMatcher, per_site: int = 2, transport=None):
         self.matcher = matcher
         self._site_slots: Dict[str, asyncio.Semaphore] = defaultdict(lambda: asyncio.Semaphore(per_site))
+        # Pages behind a redirect service are on many different sites
+        self._site_slots.update({site: asyncio.Semaphore(8) for site in REDIRECT_SITES})
         self._opened: Counter = Counter()
         self._client = httpx.AsyncClient(
             follow_redirects=True,
             max_redirects=5,
             timeout=httpx.Timeout(12.0, connect=6.0),
-            headers={"User-Agent": "Mozilla/5.0 (compatible; ResearchOS/1.0)", "Accept-Language": "*"},
+            headers={"User-Agent": USER_AGENT, "Accept-Language": "*"},
             # A test transport never touches the network, so there is nothing to protect
             event_hooks={"request": [] if transport else [_refuse_private_hosts]},
             transport=transport,
@@ -241,13 +281,15 @@ class PageChecker:
     async def close(self) -> None:
         await self._client.aclose()
 
-    async def check(self, page: FoundPage) -> FoundPage:
+    async def check(self, page: FoundPage, open_page: bool = True) -> FoundPage:
+        """Set the page's status; without opening it, only its preview counts."""
         text = None
-        if self._opened[page.site] < PAGES_OPENED_PER_SITE:
+        redirect = page.site in REDIRECT_SITES
+        if open_page and (redirect or self._opened[page.site] < PAGES_OPENED_PER_SITE):
             self._opened[page.site] += 1
             async with self._site_slots[page.site]:
                 try:
-                    text = await asyncio.wait_for(self._read(page.url), FETCH_TIMEOUT_SECONDS)
+                    text = await asyncio.wait_for(self._read(page), FETCH_TIMEOUT_SECONDS)
                 except Exception as e:
                     logger.debug("Could not read %s: %s", page.url, e)
         found = self.matcher.count(text) if text else 0
@@ -262,8 +304,12 @@ class PageChecker:
             page.status = MentionStatus.ABSENT.value
         return page
 
-    async def _read(self, url: str) -> Optional[str]:
-        async with self._client.stream("GET", url) as response:
+    async def _read(self, page: FoundPage) -> Optional[str]:
+        async with self._client.stream("GET", page.url) as response:
+            final_url = str(response.url)
+            # Known even when the site then refuses us
+            if (page.hop or page.site in REDIRECT_SITES) and site_of(final_url) not in ("", page.site):
+                page.url, page.site = final_url, site_of(final_url)
             response.raise_for_status()
             kind = response.headers.get("content-type", "").lower()
             is_pdf = "application/pdf" in kind
@@ -282,7 +328,8 @@ class PageChecker:
         if is_pdf or raw.startswith(b"%PDF"):
             return await asyncio.to_thread(_pdf_text, raw)
         if "html" in kind or not kind:
-            return await asyncio.to_thread(_html_text, raw, encoding)
+            text, page.links = await asyncio.to_thread(_read_html, raw, encoding, final_url)
+            return text
         return " ".join(raw.decode(encoding or "utf-8", errors="replace").split())
 
 
@@ -292,8 +339,10 @@ SavePages = Callable[[List[FoundPage]], Awaitable[None]]
 
 class MentionFinder:
     """
-    Runs one mention search. Searching and page checking happen side by side: the searcher queues
-    each new link, and a group of workers opens them.
+    Runs one mention search. Searching and page checking happen side by side: the search queues each
+    new link, and a group of workers opens them and queues the links found on confirmed pages. Search
+    results are opened first, then links that name the term, then other links. Second pages of a site
+    wait until the end.
     """
 
     def __init__(
@@ -306,6 +355,7 @@ class MentionFinder:
         save_pages: SavePages,
         search_transport=None,
         page_transport=None,
+        source_transport=None,
         extra_engines: str = "",
         parallel_queries: int = 3,
         search_interval: float = SEARCH_INTERVAL_SECONDS,
@@ -320,57 +370,152 @@ class MentionFinder:
         self._search_interval, self._next_search_at = search_interval, 0.0
         self._search_client = httpx.AsyncClient(timeout=25.0, transport=search_transport)
         self._checker = PageChecker(self.matcher, transport=page_transport)
+        self._source_client = httpx.AsyncClient(timeout=25.0, follow_redirects=True, transport=source_transport,
+                                                headers={"User-Agent": USER_AGENT})
         self._stop_requested = False
-        self._links: asyncio.Queue = asyncio.Queue()
+        self._links: asyncio.PriorityQueue = asyncio.PriorityQueue()
+        self._order = itertools.count()
         self._unsaved: List[FoundPage] = []
         self._saved_at = time.monotonic()
 
         self.queries_run = 0
         self.searches_run = 0
         self.engine_problems: Dict[str, str] = {}
+        self.urls_found = 0
+        self.pages_checked = 0
+        self.links_followed = 0
+        self._confirmed_sites: Set[str] = set()
+        self._unnamed_per_site: Counter = Counter()
+        self._queued_per_site: Counter = Counter()
+        self._follow_results: Deque[bool] = deque(maxlen=FOLLOW_WINDOW)
         self._seen_urls: Set[str] = set()
+        self._saved_keys: Set[str] = set()
         self._mention_sites: Set[str] = set()
         self._word_sites: Dict[str, Set[str]] = defaultdict(set)
 
     @property
-    def urls_found(self) -> int:
-        return len(self._seen_urls)
+    def stop_requested(self) -> bool:
+        return self._stop_requested
 
     def stop(self) -> None:
-        """Finish checking the links already found, then end."""
+        """End soon: search results not opened yet are kept if their preview shows the term."""
         self._stop_requested = True
 
     async def run(self) -> str:
         """Runs to the end and returns the stop reason."""
         workers = [asyncio.create_task(self._check_links()) for _ in range(PAGE_WORKERS)]
-        searcher = asyncio.create_task(self._search_all())
+        work = asyncio.create_task(self._find_and_drain())
         try:
-            # A worker only ends early if saving failed; then do not keep searching for nothing
-            await asyncio.wait({searcher, *workers}, return_when=asyncio.FIRST_COMPLETED)
+            # Workers only end if saving failed; then do not keep searching for nothing
+            await asyncio.wait({work, *workers}, return_when=asyncio.FIRST_COMPLETED)
             for worker in workers:
                 if worker.done():
                     worker.result()
-            reason = await searcher
-            for _ in workers:
-                self._links.put_nowait(None)
-            await asyncio.gather(*workers)
+            reason = await work
             await self._save_checked()
             await self._report()
             return reason
         finally:
-            for task in (searcher, *workers):
+            for task in (work, *workers):
                 task.cancel()
-            await asyncio.gather(searcher, *workers, return_exceptions=True)
+            await asyncio.gather(work, *workers, return_exceptions=True)
             await self._search_client.aclose()
+            await self._source_client.aclose()
             await self._checker.close()
 
+    async def _find_and_drain(self) -> str:
+        reason, *_ = await asyncio.gather(self._search_all(), *(self._ask_source(name) for name in SOURCES))
+        # Confirmed pages keep adding links, so this ends only when none are left worth opening
+        await self._links.join()
+        return "stopped" if self._stop_requested else reason
+
+    async def _ask_source(self, source: str) -> None:
+        """Read one open data source. A failure only loses that source."""
+        try:
+            for name in self.names:
+                async for batch in SOURCES[source](self._source_client, name, self.depth.source_pages):
+                    if self._stop_requested:
+                        return
+                    for item in batch:
+                        page = self._accept(item, source)
+                        if page is not None:
+                            self._note_site(page)
+                            self._queue(page, 0)
+                        self._follow([(link, "") for link in item.get("links", [])], source, hop=1)
+        except Exception as e:
+            logger.warning("%s failed: %s %s", source, type(e).__name__, e)
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            self.engine_problems[source] = f"HTTP {code}" if code else type(e).__name__
+
+    def _queue(self, page: FoundPage, priority: int) -> None:
+        # Further pages of a site come after everything that can still lead to a new site
+        nth = self._queued_per_site[page.site]
+        self._queued_per_site[page.site] += 1
+        if nth and page.site not in REDIRECT_SITES:
+            priority += LATER_PAGES
+        self._links.put_nowait((priority, nth, next(self._order), page))
+
     async def _check_links(self) -> None:
-        while (page := await self._links.get()) is not None:
-            checked = await self._checker.check(page)
-            # Looked up after the await: a save in the meantime replaces the list
+        while True:
+            *_, page = await self._links.get()
+            try:
+                if page.hop and not self._worth_opening(page):
+                    continue
+                await self._check(page)
+            finally:
+                self._links.task_done()
+
+    def _worth_opening(self, page: FoundPage) -> bool:
+        if self._stop_requested or self.links_followed >= self.depth.follow or page.site in self._confirmed_sites:
+            return False
+        hits = self._follow_results
+        return page.named or len(hits) < FOLLOW_WINDOW or sum(hits) >= FOLLOW_MIN_HITS
+
+    async def _check(self, page: FoundPage) -> None:
+        self.links_followed += bool(page.hop)
+        checked = await self._checker.check(page, open_page=not self._stop_requested)
+        self.pages_checked += 1
+        confirmed = checked.status == MentionStatus.CONFIRMED.value
+        if not page.named:
+            self._follow_results.append(confirmed)
+        if confirmed:
+            self._confirmed_sites.add(checked.site)
+            self._follow(checked.links, checked.site, checked.hop + 1)
+        checked.links = []
+        # Following links opens many pages without the term; there is nothing to keep about those
+        # Two links can also redirect to the same page
+        key = url_key(checked.url)
+        if (page.named or confirmed) and key not in self._saved_keys:
+            self._saved_keys.add(key)
             self._unsaved.append(checked)
-            if len(self._unsaved) >= SAVE_EVERY_PAGES or time.monotonic() - self._saved_at >= SAVE_EVERY_SECONDS:
-                await self._save_checked()
+        if len(self._unsaved) >= SAVE_EVERY_PAGES or time.monotonic() - self._saved_at >= SAVE_EVERY_SECONDS:
+            await self._save_checked()
+            await self._report()
+
+    def _follow(self, links: Sequence[Tuple[str, str]], origin: str, hop: int) -> None:
+        """Queue links to sites not yet confirmed."""
+        if hop > MAX_HOPS or self._stop_requested:
+            return
+        unnamed = 0
+        for url, text in links:
+            try:
+                site, key = site_of(url), url_key(url)
+            except ValueError:
+                continue
+            if not site or site == origin or site in self._confirmed_sites or key in self._seen_urls:
+                continue
+            # A share button's address contains the page title, so for those sites only the link text counts
+            named = bool(self.matcher.count(text) or (site not in BOILERPLATE_SITES and self.matcher.count(url)))
+            if not named:
+                redirect = site in REDIRECT_SITES
+                if site in BOILERPLATE_SITES or unnamed >= UNNAMED_LINKS_PER_PAGE \
+                        or (not redirect and self._unnamed_per_site[site] >= UNNAMED_LINKS_PER_SITE):
+                    continue
+                unnamed += 1
+                self._unnamed_per_site[site] += 1
+            self._seen_urls.add(key)
+            self._queue(FoundPage(url=url, site=site, title=text, snippet="", found_by=f"link from {origin}",
+                                  hop=hop, named=named), 1 if named else 1 + hop)
 
     async def _save_checked(self) -> None:
         # Taken before the first await, so no two workers save the same page
@@ -381,6 +526,7 @@ class MentionFinder:
     async def _report(self) -> None:
         await self.save_progress(
             queries_run=self.queries_run, searches_run=self.searches_run, urls_found=self.urls_found,
+            urls_checked=self.pages_checked, links_followed=self.links_followed,
             engine_problems_json=json.dumps(self.engine_problems),
         )
 
@@ -427,11 +573,11 @@ class MentionFinder:
                 blocked = problems and not results
             fresh = 0
             for item in results:
-                page = self._accept(item, query)
+                page = self._accept(item, query.text)
                 if page is None:
                     continue
                 fresh += 1
-                self._links.put_nowait(page)
+                self._queue(page, 0)
                 if self._note_site(page):
                     sites_added += 1
             await self._report()
@@ -465,7 +611,7 @@ class MentionFinder:
                     await asyncio.sleep(1.0)
         return [], True
 
-    def _accept(self, item: dict, query: Query) -> Optional[FoundPage]:
+    def _accept(self, item: dict, found_by: str) -> Optional[FoundPage]:
         url = (item.get("url") or "").strip()
         if not url.lower().startswith(("http://", "https://")):
             return None
@@ -476,8 +622,9 @@ class MentionFinder:
         if not site or key in self._seen_urls:
             return None
         self._seen_urls.add(key)
+        self.urls_found += 1
         return FoundPage(
-            url=url, site=site, found_by=query.text,
+            url=url, site=site, found_by=found_by,
             title=" ".join((item.get("title") or "").split())[:500],
             snippet=" ".join((item.get("content") or "").split())[:1000],
         )

@@ -17,7 +17,7 @@ class MentionSearchState(str, Enum):
 
 class MentionStatus(str, Enum):
     CONFIRMED = "confirmed"      # the page was opened and contains the term
-    PREVIEW = "preview"          # only the search engine's title, link or preview shows the term
+    PREVIEW = "preview"          # only the search preview, or a link to the page, shows the term
     ABSENT = "absent"            # the page was opened and does not contain the term
     UNREACHABLE = "unreachable"  # the page could not be read and its preview does not show the term
 
@@ -32,6 +32,13 @@ class MentionSearch(SQLModel, table=True):
     term: str = Field(nullable=False)
     # JSON list of other names searched for and accepted as a mention
     aliases_json: str = Field(default="[]", nullable=False)
+    # What the term means, given by the user or worked out from the pages; used to spot other meanings
+    about: str = Field(default="", nullable=False)
+    check_meaning: bool = Field(default=True, nullable=False)
+    # Why sites could not all be checked for other meanings
+    meaning_error: Optional[str] = Field(default=None)
+    # While running: "searching" or "checking_meaning"
+    phase: str = Field(default="searching", nullable=False)
     depth: str = Field(default="deep", nullable=False)
     state: str = Field(default=MentionSearchState.RUNNING.value, index=True, nullable=False)
     # Why it ended: "saturated", "search_limit", "queries_exhausted", "engines_blocked", "stopped"
@@ -40,6 +47,8 @@ class MentionSearch(SQLModel, table=True):
     queries_run: int = Field(default=0, nullable=False)
     searches_run: int = Field(default=0, nullable=False)
     urls_found: int = Field(default=0, nullable=False)
+    urls_checked: int = Field(default=0, nullable=False)
+    links_followed: int = Field(default=0, nullable=False)
     # JSON object: search engine -> last problem it reported
     engine_problems_json: str = Field(default="{}", nullable=False)
     created_at: datetime = Field(default_factory=get_utc_now, nullable=False)
@@ -61,13 +70,22 @@ class Mention(SQLModel, table=True):
     excerpt: str = Field(default="", nullable=False)
     mention_count: int = Field(default=0, nullable=False)
     found_by: str = Field(default="", nullable=False)
+    # Whether the site means the same thing: "same", "different", "unsure", or empty if not checked
+    meaning: str = Field(default="", nullable=False)
     created_at: datetime = Field(default_factory=get_utc_now, nullable=False)
 
 
 class MentionSearchRequest(SQLModel):
     term: str = Field(min_length=2, max_length=200)
     aliases: List[str] = Field(default_factory=list, max_length=5)
+    about: str = Field(default="", max_length=300)
+    check_meaning: bool = True
     depth: Literal["quick", "deep", "max"] = "deep"
+
+    @field_validator("about")
+    @classmethod
+    def _clean_about(cls, value: str) -> str:
+        return " ".join(value.split())
 
     @field_validator("term")
     @classmethod
@@ -88,16 +106,24 @@ class MentionSearchRead(SQLModel):
     id: UUID
     term: str
     aliases: List[str]
+    about: str
+    check_meaning: bool
+    meaning_error: Optional[str] = None
     depth: str
     state: str
+    phase: str
     stop_reason: Optional[str] = None
     error: Optional[str] = None
     queries_run: int
     searches_run: int
     urls_found: int
     urls_checked: int
+    links_followed: int
     sites_confirmed: int
     sites_preview: int
+    # Sites that use the name for something else; not included in the two counts above
+    sites_different: int
+    sites_meaning_checked: int
     engine_problems: Dict[str, str]
     created_at: datetime
     finished_at: Optional[datetime] = None
@@ -114,6 +140,8 @@ class MentionPageRead(SQLModel):
 class MentionSiteRead(SQLModel):
     site: str
     status: str
+    meaning: str
+    found_by: str
     pages: List[MentionPageRead]
 
 

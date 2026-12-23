@@ -1,7 +1,7 @@
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 from uuid import UUID
 
-from sqlalchemy import func, update
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -52,20 +52,30 @@ class MentionRepository:
         )
         return list(result.scalars().all())
 
-    async def counts(self, search_id: UUID) -> Tuple[int, int, int]:
-        """(pages checked, sites confirmed, sites known only from a search preview)"""
-        checked = (await self.session.execute(
-            select(func.count()).select_from(Mention).where(Mention.search_id == search_id)
-        )).scalar_one()
+    async def set_meanings(self, search_id: UUID, meanings: Dict[str, str]) -> None:
+        for meaning in set(meanings.values()):
+            sites = [site for site, value in meanings.items() if value == meaning]
+            await self.session.execute(
+                update(Mention).where(Mention.search_id == search_id, Mention.site.in_(sites)).values(meaning=meaning)
+            )
+        await self.session.commit()
+
+    async def site_counts(self, search_id: UUID) -> Dict[str, int]:
+        """Number of sites that are confirmed, preview-only, about something else, and checked for meaning."""
         rows = (await self.session.execute(
-            select(Mention.site, Mention.status).where(Mention.search_id == search_id).distinct()
+            select(Mention.site, Mention.status, Mention.meaning).where(
+                Mention.search_id == search_id,
+                Mention.status.in_([MentionStatus.CONFIRMED.value, MentionStatus.PREVIEW.value]),
+            ).distinct()
         )).all()
-        by_status: Dict[str, set] = {}
-        for site, status in rows:
-            by_status.setdefault(status, set()).add(site)
-        confirmed = by_status.get(MentionStatus.CONFIRMED.value, set())
-        preview = by_status.get(MentionStatus.PREVIEW.value, set()) - confirmed
-        return checked, len(confirmed), len(preview)
+        different = {site for site, _, meaning in rows if meaning == "different"}
+        confirmed = {site for site, status, _ in rows if status == MentionStatus.CONFIRMED.value}
+        return {
+            "sites_confirmed": len(confirmed - different),
+            "sites_preview": len({site for site, _, _ in rows} - confirmed - different),
+            "sites_different": len(different),
+            "sites_meaning_checked": len({site for site, _, meaning in rows if meaning}),
+        }
 
     async def fail_interrupted_searches(self) -> int:
         """Searches still RUNNING at startup were cut off when the previous server stopped."""
