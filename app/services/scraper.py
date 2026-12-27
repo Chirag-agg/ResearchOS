@@ -36,13 +36,16 @@ _REFUSAL_RE = re.compile(
     re.I,
 )
 REFUSAL_MAX_CHARS = 1000
+MAX_PAGE_CHARS = 500_000
 
 
 def _plain_markdown(text: str) -> str:
     """Keeps headings, lists and tables, and drops the marks for bold, italics and code around words."""
-    text = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"\2", text)
-    text = re.sub(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=\S)\*(?![\w*])", r"\1", text)
-    return re.sub(r"(?<!`)`([^`\n]+)`(?!`)", r"\1", text)
+    # The page is from the open web, so every pattern has a limit on how far it looks
+    text = text[:MAX_PAGE_CHARS]
+    text = re.sub(r"(\*\*|__)(?=\S)(.{1,300}?)(?<=\S)\1", r"\2", text)
+    text = re.sub(r"(?<![\w*])\*(?=[^\s*])([^*\n]{1,300})(?<=\S)\*(?![\w*])", r"\1", text)
+    return re.sub(r"(?<!`)`([^`\n]{1,300})`(?!`)", r"\1", text)
 
 
 def is_refusal(text: str) -> bool:

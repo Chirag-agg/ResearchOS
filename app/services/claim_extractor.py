@@ -41,6 +41,9 @@ class ClaimExtractor:
         if not text:
             return chunks
 
+        headings = [(m.start(), m.group(0)[:200]) for m in re.finditer(r"(?m)^#{1,6}[ \t]+\S.*$", text)]
+        heading = ""
+        passed = 0
         start = 0
         chunk_index = 0
         text_len = len(text)
@@ -49,9 +52,11 @@ class ClaimExtractor:
             end = min(start + max_chunk_size, text_len)
             chunk = text[start:end]
             # What a table or list is about is often said only in the heading above it
-            headings = re.findall(r"(?m)^#{1,6}\s+.*$", text[:start])
-            if headings and not chunk.lstrip().startswith("#"):
-                chunk = f"{headings[-1]}\n\n{chunk}"
+            while passed < len(headings) and headings[passed][0] < start:
+                heading = headings[passed][1]
+                passed += 1
+            if heading and not chunk.lstrip().startswith("#"):
+                chunk = f"{heading}\n\n{chunk}"
             chunks.append((chunk_index, chunk))
 
             # Move forward by non-overlapping size

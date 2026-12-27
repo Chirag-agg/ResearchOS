@@ -1,5 +1,6 @@
 """Checks of a written report against its sources: subject, numbers, main options, false statements."""
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 from app.services.answer_synthesizer import AnswerSynthesizer, Passage, _SourceCheck, split_passages
 from app.services.claim_extractor import ClaimExtractor
 from app.services.report_checks import about_subject, doubtful_numbers, facts_about, frequent_names, units_of
-from app.services.scraper import ScraperService
+from app.services.scraper import ScraperService, _plain_markdown
 
 BENCH = """# Voice benchmarks
 ## RTX 3090 (24GB VRAM)
@@ -104,6 +105,22 @@ def test_reading_a_page_keeps_headings_and_tables():
     text = ScraperService._extract_content(f"<html><body><article><h1>Benchmarks</h1>{body}</article></body></html>", "https://a.com/")
     text = text if isinstance(text, str) else text[0]
     assert "## RTX 3090" in text and "## RTX 4090" in text and "| Alpha 10 | 0.10 |" in text
+
+
+@pytest.mark.parametrize("hostile", [
+    "|" + "-" * 200_000 + "x", "| " + "- " * 100_000 + "x", "1," * 100_000 + "x", "1" * 200_000 + "x", "1.1," * 50_000,
+    "**a " * 50_000, "__a" * 60_000, "*a " * 60_000, "`a" * 90_000, " " * 200_000 + "x\n|", "\n" * 200_000, "# " * 90_000, "#\n" * 90_000,
+    "| a" * 60_000 + " |\n|" + " --- |" * 30_000 + "\n" + "| Alpha | 1 |\n" * 5_000, "## " + "h" * 100_000 + "\n" + "word one. " * 10_000,
+], ids=lambda page: f"{page[:6]!r}")
+def test_a_hostile_page_is_handled_quickly_and_within_limits(hostile):
+    started = time.perf_counter()
+    page = _page("https://bad.com/", hostile)
+    units = {page.url: units_of(hostile)}
+    facts_about("Alpha", [page], units, [])
+    _plain_markdown(hostile)
+    assert all(len(p) <= 2 * 1200 for p in split_passages(hostile, 1200))
+    assert all(len(c) <= 4000 + 210 for _, c in ClaimExtractor("", "").chunk_text(hostile))
+    assert time.perf_counter() - started < 5
 
 
 async def test_only_the_wrong_sentence_of_an_entry_goes():

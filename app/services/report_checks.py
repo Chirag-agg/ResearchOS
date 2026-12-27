@@ -8,15 +8,18 @@ judge, with the exact place in the source in front of it.
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 
 from app.utils.text_ranking import split_sentences
 
-HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
-TABLE_DIVIDER_RE = re.compile(r"^\s*\|?[\s:|-]*-{2,}[\s:|-]*\|?\s*$")
+# Pages come from the open web: nothing here may take much longer than the text is long
+HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
+MAX_PAGE_CHARS = 500_000
+MAX_LINE_CHARS = 8_000
+MAX_LABEL_CHARS = 200
 # A number, unless it is part of a name ("Qwen3", "4090" in "RTX 4090" is removed before) or a size like "7B"
-_NUMBER_RE = re.compile(r"(?<![\w.])(?<![A-Za-z][-–])\$?(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\d)(?!\s?(?:[BMK]\b|bit|-bit))")
+_NUMBER_RE = re.compile(r"(?<![\w.])(?<![A-Za-z][-–])\$?(?<!\d,)(\d[\d,]{0,24}+(?:\.\d{1,12}+)?+)(?![.,]?\d)(?!\s?(?:[BMK]\b|bit|-bit))")
 _HARDWARE_RE = re.compile(
     r"\b(?:(?:RTX|GTX|Jetson|Ryzen|Core|Xeon|EPYC|Pi|Raspberry Pi)\s?[A-Z]?\d*\s?\d+(?:\s?(?:Ti|Super|XT)\b)?|[AHLMTVP]\d{1,3}\b(?!\.)|CPUs?\b|GPUs?\b)", re.I)
 _WORD_RE = re.compile(r"[a-z0-9]+(?:\.\d+)?")
@@ -32,6 +35,12 @@ class Unit:
     context: str
     numbers: Set[str]
     index: int
+
+
+def is_table_divider(line: str) -> bool:
+    """The line under a table's column names: "| --- | :---: |"."""
+    line = line.strip()
+    return "-" in line and "|" in line and not line.strip("|:- \t")
 
 
 def _site(url: str) -> str:
@@ -82,8 +91,8 @@ def units_of(text: str) -> List[Unit]:
     def add(body: str, context: str) -> None:
         units.append(Unit(body, context, _numbers(_without_names(body)), len(units)))
 
-    for line in (text or "").splitlines():
-        line = line.strip()
+    for line in (text or "")[:MAX_PAGE_CHARS].splitlines():
+        line = line[:MAX_LINE_CHARS].strip()
         if not line:
             header, previous_row = [], []
             continue
@@ -91,19 +100,19 @@ def units_of(text: str) -> List[Unit]:
         if heading:
             level = len(heading.group(1))
             headings = {k: v for k, v in headings.items() if k < level}
-            headings[level] = heading.group(2)
+            headings[level] = heading.group(2)[:MAX_LABEL_CHARS]
             header, previous_row = [], []
             continue
         context = " / ".join(headings[k] for k in sorted(headings))
         if line.startswith("|"):
             cells = [c.strip() for c in line.strip("|").split("|")]
-            if TABLE_DIVIDER_RE.match(line):
+            if is_table_divider(line):
                 header = previous_row
                 continue
             previous_row = cells
             for i, cell in enumerate(cells):
-                column = header[i] if i < len(header) else ""
-                add(cell, " / ".join(x for x in (context, cells[0] if i else "", column) if x))
+                column = header[i][:MAX_LABEL_CHARS] if i < len(header) else ""
+                add(cell, " / ".join(x for x in (context, cells[0][:MAX_LABEL_CHARS] if i else "", column) if x))
             continue
         header, previous_row = [], []
         for sentence in split_sentences(line):
@@ -244,9 +253,9 @@ def facts_about(name: str, pages: Sequence[Any], units: Dict[str, List[Unit]], w
                 continue
             words = set(_norm(unit.text).split())
             scored.append((2 * min(len(unit.numbers), 3) + len(words & wanted), page, unit.text))
-        for row in re.findall(r"(?m)^\|.*\|\s*$", page.content or ""):
-            if _contains(_norm(row), key) and len(row) < 500 and _contains(_norm(row.strip("|").split("|")[0]), key):
-                scored.append((3 + 2 * min(len(_numbers(row)), 3) + len(set(_norm(row).split()) & wanted), page, _labelled(row, page.content)))
+        for row, header in _table_rows(page.content):
+            if len(row) < 500 and _contains(_norm(row.strip("|").split("|")[0]), key):
+                scored.append((3 + 2 * min(len(_numbers(row)), 3) + len(set(_norm(row).split()) & wanted), page, _labelled(row, header)))
     scored.sort(key=lambda s: -s[0])
     chosen, per_site = [], Counter()
     for _, page, text in scored:
@@ -258,17 +267,23 @@ def facts_about(name: str, pages: Sequence[Any], units: Dict[str, List[Unit]], w
     return chosen
 
 
-def _labelled(row: str, content: str) -> str:
+def _table_rows(content: str) -> Iterator[Tuple[str, List[str]]]:
+    """Every table row of a page with the column names above it."""
+    previous, header = "", []
+    for line in (content or "")[:MAX_PAGE_CHARS].splitlines():
+        line = line[:MAX_LINE_CHARS].strip()
+        if not line.startswith("|"):
+            previous, header = "", []
+        elif is_table_divider(line):
+            header = [c.strip()[:MAX_LABEL_CHARS] for c in previous.strip("|").split("|")]
+        else:
+            yield line, header
+            previous = line
+
+
+def _labelled(row: str, header: List[str]) -> str:
     """A table row with its column names: "Model: Kokoro; License: Apache 2.0"."""
-    lines = content[: content.find(row)].splitlines()
-    header: List[str] = []
-    for i in range(len(lines) - 1, 0, -1):
-        if not lines[i].strip().startswith("|"):
-            break
-        if TABLE_DIVIDER_RE.match(lines[i]):
-            header = [c.strip() for c in lines[i - 1].strip().strip("|").split("|")]
-            break
-    cells = [c.strip() for c in row.strip().strip("|").split("|")]
+    cells = [c.strip() for c in row.strip("|").split("|")]
     if len(header) != len(cells):
         return "; ".join(c for c in cells if c)
     return "; ".join(f"{h}: {c}" if h else c for h, c in zip(header, cells) if c)

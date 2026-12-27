@@ -11,7 +11,7 @@ from uuid import UUID
 
 from app.core.config import settings
 from app.services.report_checks import (
-    HEADING_RE, Doubt, Unit, about_subject, doubtful_numbers, facts_about, frequent_names, units_of,
+    HEADING_RE, MAX_PAGE_CHARS, Doubt, Unit, about_subject, is_table_divider, doubtful_numbers, facts_about, frequent_names, units_of,
 )
 from app.utils.embeddings import keep_distinct
 from app.utils.text_ranking import BM25, split_sentences, tokens
@@ -36,7 +36,6 @@ def _is_single_paper_drift(sub_question: str, main_question: str) -> bool:
     return bool(_SINGLE_PAPER_DRIFT_RE.search(sub_question))
 
 _TABLE_ROW_RE = re.compile(r"^\s*\|.*\|")
-_TABLE_DIVIDER_RE = re.compile(r"^\s*\|[\s:|-]*-[\s:|-]*\|?\s*$")
 
 # Passages shorter than this are mostly headings or navigation fragments
 _MIN_PASSAGE_CHARS = 120
@@ -63,8 +62,15 @@ def split_passages(text: str, max_chars: int) -> List[str]:
     a table or a list often says what it is about only there.
     """
     # Headings and tables stand apart, also on pages that leave no empty line around them
-    text = re.sub(r"(?m)^(#{1,6}\s.*)$", r"\n\1\n", text or "")
-    text = re.sub(r"(?m)^(?!\s*\|)(.*\S.*)\n(?=\s*\|)|^(\s*\|.*)\n(?!\s*\|)", lambda m: f"{m.group(1) or m.group(2)}\n\n", text)
+    lines: List[str] = []
+    previous = ""
+    for line in (text or "")[:MAX_PAGE_CHARS].splitlines():
+        kind = "heading" if HEADING_RE.match(line) else "table" if line.lstrip().startswith("|") else "text"
+        if lines and (kind != previous or kind == "heading"):
+            lines.append("")
+        lines.append(line)
+        previous = kind
+    text = "\n".join(lines)
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     passages: List[str] = []
     current = ""
@@ -96,7 +102,7 @@ def split_passages(text: str, max_chars: int) -> List[str]:
                 current = "" if is_heading else heading
             current = f"{current}\n\n{piece}".strip()
             if is_heading:
-                heading = piece
+                heading = piece[:MAX_HEADING_CHARS]
     if current and current != heading:
         passages.append(current)
     return [p for p in passages if len(p) >= _MIN_PASSAGE_CHARS]
@@ -105,13 +111,20 @@ def split_passages(text: str, max_chars: int) -> List[str]:
 def _split_table(table: str, max_chars: int) -> List[str]:
     """Parts of a table, each starting with its column names."""
     rows = table.splitlines()
-    top = rows[:2] if len(rows) > 1 and _TABLE_DIVIDER_RE.match(rows[1]) else []
-    parts, part = [], list(top)
-    for row in rows[len(top):]:
-        if len(part) > len(top) and sum(map(len, part)) + len(part) + len(row) > max_chars:
+    top = rows[:2] if len(rows) > 1 and is_table_divider(rows[1]) else []
+    rows = rows[len(top):]
+    # Column names that fill a passage by themselves are not worth repeating
+    top_size = sum(map(len, top)) + len(top)
+    if top_size > max_chars // 3:
+        top, top_size = [], 0
+    parts, part, size = [], list(top), top_size
+    for row in rows:
+        row = row[:max_chars - top_size]
+        if len(part) > len(top) and size + len(row) > max_chars:
             parts.append("\n".join(part))
-            part = list(top)
+            part, size = list(top), top_size
         part.append(row)
+        size += len(row) + 1
     return [*parts, "\n".join(part)]
 
 
@@ -142,6 +155,7 @@ def _jaccard(a: Set[str], b: Set[str]) -> float:
     return len(a & b) / len(a | b) if (a or b) else 0.0
 
 
+MAX_HEADING_CHARS = 200
 _REFERS_BACK_RE = re.compile(r"^(?:It|Its|They|Their|This|These|Both|The (?:model|system|tool|series|family|latter|former))\b")
 # Most things a report compares one by one, and most doubtful statements it asks the model about
 MAX_OPTIONS = 12
@@ -1018,7 +1032,7 @@ class AnswerSynthesizer:
         and the line under it state no facts, so they stay as they are.
         """
         line = line.strip()
-        if _TABLE_DIVIDER_RE.match(line) or (following and _TABLE_DIVIDER_RE.match(following[0])):
+        if is_table_divider(line) or (following and is_table_divider(following[0])):
             return line
         if any(int(n) in valid for n in re.findall(r"\[(\d+)\]", line)):
             return line
@@ -1141,7 +1155,7 @@ class AnswerSynthesizer:
         for is_table, block in itertools.groupby(text.splitlines(), key=lambda line: bool(_TABLE_ROW_RE.match(line))):
             lines = list(block)
             if is_table:
-                start = next((i + 1 for i, line in enumerate(lines) if _TABLE_DIVIDER_RE.match(line)), 0)
+                start = next((i + 1 for i, line in enumerate(lines) if is_table_divider(line)), 0)
                 rows = [set(tokens(_CITATION_RE.sub("", line))) for line in lines[start:]]
                 repeated = sum(any(_jaccard(row, old) >= 0.6 for old in seen_rows) for row in rows if row)
                 if rows and repeated > len(rows) / 2:
@@ -1241,7 +1255,6 @@ class AnswerSynthesizer:
         - Drop orphan separator lines that have no header row above them.
         - Drop a header whose rows were all removed.
         """
-        divider_re = _TABLE_DIVIDER_RE
         trailing_cite_re = re.compile(r"^(.*?\|)\s*((?:\[\d+\]\s*)+)$")
         lines = text.splitlines()
         cleaned: List[str] = []
@@ -1252,14 +1265,14 @@ class AnswerSynthesizer:
                 if cite_match:
                     row_body, cites = cite_match.group(1), cite_match.group(2).strip()
                     next_line = lines[idx + 1].strip() if idx + 1 < len(lines) else ""
-                    is_header = bool(divider_re.match(next_line))
-                    if divider_re.match(row_body) or is_header:
+                    is_header = bool(is_table_divider(next_line))
+                    if is_table_divider(row_body) or is_header:
                         stripped = row_body
                     else:
                         stripped = f"{row_body[:-1].rstrip()} {cites} |"
-                if divider_re.match(stripped):
+                if is_table_divider(stripped):
                     prev = cleaned[-1].strip() if cleaned else ""
-                    if not prev.startswith("|") or divider_re.match(prev):
+                    if not prev.startswith("|") or is_table_divider(prev):
                         # Orphan divider with no valid header row above it
                         continue
                 cleaned.append(stripped)
@@ -1267,7 +1280,7 @@ class AnswerSynthesizer:
                 cleaned.append(line)
         kept: List[str] = []
         for idx, line in enumerate(cleaned):
-            if divider_re.match(line) and not (idx + 1 < len(cleaned) and cleaned[idx + 1].startswith("|")):
+            if is_table_divider(line) and not (idx + 1 < len(cleaned) and cleaned[idx + 1].startswith("|")):
                 kept.pop()
                 continue
             kept.append(line)
@@ -1348,7 +1361,7 @@ class _SourceCheck:
         kept: List[str] = []
         for i, line in enumerate(lines):
             if _TABLE_ROW_RE.match(line):
-                is_header = _TABLE_DIVIDER_RE.match(line) or (i + 1 < len(lines) and _TABLE_DIVIDER_RE.match(lines[i + 1]))
+                is_header = is_table_divider(line) or (i + 1 < len(lines) and is_table_divider(lines[i + 1]))
                 fixed = line if is_header else await self._checked(line)
                 if fixed:
                     kept.append(fixed)
