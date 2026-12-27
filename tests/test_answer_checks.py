@@ -123,6 +123,19 @@ def test_a_hostile_page_is_handled_quickly_and_within_limits(hostile):
     assert time.perf_counter() - started < 5
 
 
+def test_many_small_cells_under_long_headings_stay_small():
+    headings = "\n".join(f"{'#' * level} {'h' * 5_000}" for level in range(1, 7))
+    for cells in ("|" * 7_000, "| a" * 2_000 + " |"):
+        units = units_of(f"{headings}\n" + f"{cells}\n" * 60)
+        assert len(units) <= 20_000 and sum(len(u.context) + len(u.text) for u in units) < 13_000_000
+    assert len(units_of("| a | b |\n" * 50_000)) == 20_000
+
+
+@pytest.mark.parametrize("text", ["--- | ---", "A sentence to keep.\n--- | ---", "Name | Size\n--- | ---\nAlpha | 5"])
+def test_a_divider_without_a_table_removes_nothing(text):
+    assert AnswerSynthesizer._clean_markdown_tables(text) == text
+
+
 async def test_only_the_wrong_sentence_of_an_entry_goes():
     llm = FakeLLM(answer_number_check={"belongs_to": "Beta Voice", "supported": False})
     text = "- **Alpha-TTS**: It scored 1175 [1]. It takes 52 ms on an RTX 4090 [1].\n- **Beta Voice**: It scored 1175 [1]."

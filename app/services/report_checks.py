@@ -18,6 +18,9 @@ HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
 MAX_PAGE_CHARS = 500_000
 MAX_LINE_CHARS = 8_000
 MAX_LABEL_CHARS = 200
+MAX_CONTEXT_CHARS = 600
+MAX_CELLS = 50
+MAX_UNITS = 20_000
 # A number, unless it is part of a name ("Qwen3", "4090" in "RTX 4090" is removed before) or a size like "7B"
 _NUMBER_RE = re.compile(r"(?<![\w.])(?<![A-Za-z][-–])\$?(?<!\d,)(\d[\d,]{0,24}+(?:\.\d{1,12}+)?+)(?![.,]?\d)(?!\s?(?:[BMK]\b|bit|-bit))")
 _HARDWARE_RE = re.compile(
@@ -40,7 +43,7 @@ class Unit:
 def is_table_divider(line: str) -> bool:
     """The line under a table's column names: "| --- | :---: |"."""
     line = line.strip()
-    return "-" in line and "|" in line and not line.strip("|:- \t")
+    return line.startswith("|") and "-" in line and not line.strip("|:- \t")
 
 
 def _site(url: str) -> str:
@@ -89,7 +92,8 @@ def units_of(text: str) -> List[Unit]:
     previous_row: List[str] = []
 
     def add(body: str, context: str) -> None:
-        units.append(Unit(body, context, _numbers(_without_names(body)), len(units)))
+        if body and len(units) < MAX_UNITS:
+            units.append(Unit(body, context[-MAX_CONTEXT_CHARS:], _numbers(_without_names(body)), len(units)))
 
     for line in (text or "")[:MAX_PAGE_CHARS].splitlines():
         line = line[:MAX_LINE_CHARS].strip()
@@ -105,7 +109,7 @@ def units_of(text: str) -> List[Unit]:
             continue
         context = " / ".join(headings[k] for k in sorted(headings))
         if line.startswith("|"):
-            cells = [c.strip() for c in line.strip("|").split("|")]
+            cells = [c.strip() for c in line.strip("|").split("|")][:MAX_CELLS]
             if is_table_divider(line):
                 header = previous_row
                 continue

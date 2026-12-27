@@ -1281,7 +1281,8 @@ class AnswerSynthesizer:
         kept: List[str] = []
         for idx, line in enumerate(cleaned):
             if is_table_divider(line) and not (idx + 1 < len(cleaned) and cleaned[idx + 1].startswith("|")):
-                kept.pop()
+                if kept and kept[-1].startswith("|"):
+                    kept.pop()
                 continue
             kept.append(line)
         return "\n".join(kept)
