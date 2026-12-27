@@ -195,7 +195,7 @@ def _sentence_with(key: Key, source: Source) -> str:
     """The sentence that shows the topic is on the page, from a checked fact when there is one."""
     best, best_score = "", -1.0
     quotes = [(fact.quote, 1.0) for fact in source.facts]
-    for sentence, bonus in quotes + [(s, 0.0) for s in split_sentences(source.text[:MAX_PAGE_CHARS])]:
+    for sentence, bonus in quotes + [(s, 0.0) for s in split_sentences(re.sub(r"(?m)^#{1,6}\s+", "", source.text[:MAX_PAGE_CHARS]))]:
         # Text from PDFs has joined letters such as "ﬁ"
         sentence = " ".join(unicodedata.normalize("NFKC", sentence).split())
         # Neither a heading nor a run-on list

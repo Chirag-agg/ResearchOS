@@ -58,6 +58,18 @@ Every page a run read is in the graph, whichever mode was used. The lines come f
 
 A source that shares nothing with the others is still shown and counted.
 
+## Checking the report
+
+After the sections are written, and before the summary, the report is compared with the pages it cites (`app/services/report_checks.py` and `_SourceCheck` in `answer_synthesizer.py`):
+
+1. **Subject.** For questions that compare or choose, pages that never mention the subject are left out, so a page about a chat model is not used for the voice model with a similar name.
+2. **Main options.** For questions that compare or choose, the names that at least three sites discuss are collected. The model picks the ones that are real options, and each gets an entry with its own facts.
+3. **Numbers.** Plain rules look up every number next to a named option or machine. The sentence or table cell it came from, with its headings and column names, must be about the same thing. If another page has it right, the citation is corrected. If not, the model sees the exact excerpt and decides, and a wrong statement is removed.
+4. **False statements.** What the report says about each option is compared with what the sources say about it, such as its license.
+5. **Contradictions.** Statements that cannot both be true are checked against their sources, and the unsupported one is removed.
+
+The model that runs these checks can miss errors, and the rules only cover numbers. They reduce mistakes but do not rule them out. A failed check never removes text.
+
 ## The agent
 
 Agent mode has no fixed rounds:

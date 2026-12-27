@@ -38,6 +38,13 @@ _REFUSAL_RE = re.compile(
 REFUSAL_MAX_CHARS = 1000
 
 
+def _plain_markdown(text: str) -> str:
+    """Keeps headings, lists and tables, and drops the marks for bold, italics and code around words."""
+    text = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"\2", text)
+    text = re.sub(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=\S)\*(?![\w*])", r"\1", text)
+    return re.sub(r"(?<!`)`([^`\n]+)`(?!`)", r"\1", text)
+
+
 def is_refusal(text: str) -> bool:
     """Whether the text is an error or security screen rather than the page that was asked for."""
     return len(text) <= REFUSAL_MAX_CHARS and bool(_REFUSAL_RE.search(text))
@@ -425,31 +432,20 @@ class ScraperService:
         import trafilatura
 
         try:
-            result = trafilatura.extract(
-                html,
-                url=url,
-                include_comments=False,
-                include_tables=True,
-                include_links=False,
-                favor_precision=True,
-                deduplicate=True,
-            )
+            def extract(**mode) -> str:
+                # Plain text has no headings, and a table is often only labelled by the heading above it
+                return _plain_markdown(trafilatura.extract(
+                    html, url=url, include_comments=False, include_tables=True, include_links=False,
+                    deduplicate=True, output_format="markdown", **mode,
+                ) or "")
 
-            content = result or ""
-
-            # Precision mode drops too much on some layouts (docs sites, long technical pages)
+            # Precision mode leaves out clutter, but also some headings. It is only worth that on pages
+            # where clutter is a large part of the text
+            content, precise = extract(), extract(favor_precision=True)
+            if len(precise) >= 400 and len(content) > 1.6 * len(precise):
+                content = precise
             if len(content) < 400:
-                recall_result = trafilatura.extract(
-                    html,
-                    url=url,
-                    include_comments=False,
-                    include_tables=True,
-                    include_links=False,
-                    favor_recall=True,
-                    deduplicate=True,
-                )
-                if recall_result and len(recall_result) > len(content):
-                    content = recall_result
+                content = max(content, extract(favor_recall=True), key=len)
 
             # Extract metadata separately
             metadata = {}

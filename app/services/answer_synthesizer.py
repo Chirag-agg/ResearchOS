@@ -10,6 +10,9 @@ from urllib.parse import urlparse
 from uuid import UUID
 
 from app.core.config import settings
+from app.services.report_checks import (
+    HEADING_RE, Doubt, Unit, about_subject, doubtful_numbers, facts_about, frequent_names, units_of,
+)
 from app.utils.embeddings import keep_distinct
 from app.utils.text_ranking import BM25, split_sentences, tokens
 
@@ -55,15 +58,23 @@ class Passage:
 
 def split_passages(text: str, max_chars: int) -> List[str]:
     """
-    Split page text into passages of up to max_chars, keeping paragraphs together where possible.
+    Split page text into passages of up to max_chars, keeping paragraphs and tables together where
+    possible. A passage that starts in the middle of a section begins with that section's heading, because
+    a table or a list often says what it is about only there.
     """
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text or "") if p.strip()]
+    # Headings and tables stand apart, also on pages that leave no empty line around them
+    text = re.sub(r"(?m)^(#{1,6}\s.*)$", r"\n\1\n", text or "")
+    text = re.sub(r"(?m)^(?!\s*\|)(.*\S.*)\n(?=\s*\|)|^(\s*\|.*)\n(?!\s*\|)", lambda m: f"{m.group(1) or m.group(2)}\n\n", text)
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     passages: List[str] = []
     current = ""
+    heading = ""
     for para in paragraphs:
-        # Break oversized paragraphs at sentence boundaries
+        # Break oversized paragraphs at sentence boundaries, and tables between rows
         pieces = [para]
-        if len(para) > max_chars:
+        if len(para) > max_chars and _TABLE_ROW_RE.match(para):
+            pieces = _split_table(para, max_chars)
+        elif len(para) > max_chars:
             sentences = re.split(r"(?<=[.!?])\s+", para)
             pieces, buf = [], ""
             for sentence in sentences:
@@ -77,13 +88,31 @@ def split_passages(text: str, max_chars: int) -> List[str]:
             if buf:
                 pieces.append(buf)
         for piece in pieces:
-            if current and len(current) + len(piece) + 2 > max_chars:
+            is_heading = bool(HEADING_RE.match(piece)) and "\n" not in piece
+            # A heading belongs with what follows it
+            room = max_chars * 0.8 if is_heading else max_chars
+            if current and len(current) + len(piece) + 2 > room:
                 passages.append(current)
-                current = ""
+                current = "" if is_heading else heading
             current = f"{current}\n\n{piece}".strip()
-    if current:
+            if is_heading:
+                heading = piece
+    if current and current != heading:
         passages.append(current)
     return [p for p in passages if len(p) >= _MIN_PASSAGE_CHARS]
+
+
+def _split_table(table: str, max_chars: int) -> List[str]:
+    """Parts of a table, each starting with its column names."""
+    rows = table.splitlines()
+    top = rows[:2] if len(rows) > 1 and _TABLE_DIVIDER_RE.match(rows[1]) else []
+    parts, part = [], list(top)
+    for row in rows[len(top):]:
+        if len(part) > len(top) and sum(map(len, part)) + len(part) + len(row) > max_chars:
+            parts.append("\n".join(part))
+            part = list(top)
+        part.append(row)
+    return [*parts, "\n".join(part)]
 
 
 def _normalize_scores(scores: Sequence[float]) -> List[float]:
@@ -112,6 +141,11 @@ def _site(url: str) -> str:
 def _jaccard(a: Set[str], b: Set[str]) -> float:
     return len(a & b) / len(a | b) if (a or b) else 0.0
 
+
+_REFERS_BACK_RE = re.compile(r"^(?:It|Its|They|Their|This|These|Both|The (?:model|system|tool|series|family|latter|former))\b")
+# Most things a report compares one by one, and most doubtful statements it asks the model about
+MAX_OPTIONS = 12
+MAX_DOUBTS = 40
 
 # Places in the key findings kept for points that several sites agree on
 AGREED_FINDINGS = 5
@@ -398,8 +432,18 @@ class AnswerSynthesizer:
                 "citations": [],
                 "sources_considered": 0,
             }
+        subject, options = await self._subject(question)
+        # Similar names get mixed up when things are compared. Elsewhere, background pages are worth keeping
+        on_subject = await asyncio.to_thread(about_subject, pages, subject) if options else pages
+        if len(on_subject) < len(pages):
+            logger.info(f"Leaving out {len(pages) - len(on_subject)} pages that never mention {subject}")
+            kept = {getattr(p, "id", None) for p in on_subject}
+            validated_claims = [c for c in validated_claims or [] if c.page_id in kept]
+        considered, pages = len(pages), on_subject
         if sub_questions:
-            return await self._synthesize_sections(question, sub_questions, pages, validated_claims, sub_question_status)
+            result = await self._synthesize_sections(
+                question, sub_questions, pages, validated_claims, sub_question_status, options, subject)
+            return {**result, "sources_considered": considered}
         return await self._synthesize_single(question, pages, validated_claims)
 
     async def _synthesize_single(
@@ -433,6 +477,8 @@ class AnswerSynthesizer:
         pages: Sequence[Any],
         validated_claims: Optional[Sequence[Any]],
         sub_question_status: Optional[List[Dict[str, str]]],
+        options: str = "",
+        subject: Sequence[str] = (),
     ) -> Dict[str, Any]:
         # The plan was made before any research; let what was found reshape the outline
         sub_questions = await self._revise_outline(question, sub_questions, validated_claims)
@@ -505,6 +551,20 @@ class AnswerSynthesizer:
         if not any(text for _, text in sections):
             raise AnswerSynthesisError("Every answer section failed to generate.")
 
+        units = await asyncio.to_thread(lambda: {p.url: units_of(p.content) for p in pages})
+        facts = await self._main_options(options, pages, units, question, subject) if options else {}
+        names = list(facts)
+        if names:
+            profiles = await self._write_profiles(question, options, facts, number)
+            if profiles:
+                sections.insert(0, ("The main options", profiles))
+        checked = _SourceCheck(self, pages, facts, units, sources, number)
+        sections = [(heading, await checked.keep_supported(text)) for heading, text in sections]
+        sections = await checked.drop_false_claims([(h, t) for h, t in sections if t])
+        sections = await checked.drop_contradictions(sections)
+        if not sections:
+            raise AnswerSynthesisError("No statement in the answer was supported by its sources.")
+
         overview = ""
         try:
             overview = (await self.llm_service.generate_response(
@@ -518,7 +578,11 @@ class AnswerSynthesizer:
         sections = self._drop_repeated_sentences(sections)
 
         # Grade the written answer itself, so the gaps listed match what the report says
+        written_for = [q for q in sub_questions if q in dict(sections)]
         final_status = await self._grade_answer(question, sub_questions, sections) or list(sub_question_status or [])
+        for item in final_status:
+            if item["sub_question"] not in written_for and item.get("status") == "answered":
+                item["status"] = "partial"
 
         # Verified claims the sections did not use: the model picks the important ones from a
         # heuristic shortlist (it can only choose, not write), falling back to the heuristic order.
@@ -534,7 +598,11 @@ class AnswerSynthesizer:
         key_findings = await asyncio.to_thread(self._drop_paraphrased_findings, key_findings, sections)
 
         if overview:
-            overview = self._attribute_citations(overview, list(enumerate(sources, start=1)))
+            overview = await checked.keep_supported(
+                self._attribute_citations(overview, list(enumerate(sources, start=1))))
+        key_findings = [line for line in [await checked.keep_supported(line) for line in key_findings] if line]
+        summary = dict(await checked.drop_false_claims([("overview", overview), ("findings", "\n".join(key_findings))]))
+        overview, key_findings = summary.get("overview", ""), summary.get("findings", "").splitlines()
         parts = [overview] if overview else []
         if key_findings:
             parts.append("### Key findings\n" + "\n".join(f"- {line}" for line in key_findings))
@@ -545,6 +613,10 @@ class AnswerSynthesizer:
             for item in final_status
             if item.get("status") in ("partial", "unanswered")
         ]
+        report_words = f" {' '.join(re.findall(r'[a-z0-9.]+', ' '.join(parts).lower()))} "
+        left_out = [n for n in names if f" {' '.join(re.findall(r'[a-z0-9.]+', n.lower()))} " not in report_words]
+        if left_out:
+            gap_lines.append(f"- Discussed by several sources but not covered here: {', '.join(left_out)}")
         if gap_lines:
             parts.append("### Gaps and uncertainties\n" + "\n".join(dict.fromkeys(gap_lines)))
 
@@ -553,8 +625,127 @@ class AnswerSynthesizer:
         if final_status:
             points = {"answered": 1.0, "partial": 0.5, "unanswered": 0.0}
             result["sub_question_status"] = final_status
-            result["coverage"] = sum(points.get(i.get("status"), 0.0) for i in final_status) / len(final_status)
+            coverage = sum(points.get(i.get("status"), 0.0) for i in final_status) / len(final_status)
+            # A comparison that leaves out half of the main options is not complete, however good the rest is
+            result["coverage"] = min(coverage, 1 - len(left_out) / len(names)) if names else coverage
         return result
+
+    async def _subject(self, question: str) -> Tuple[List[str], str]:
+        """Names for what the question is about, and the kind of things it asks to compare, if it does."""
+        try:
+            raw = await self.llm_service.generate_response(
+                f"Question: {question}\n\n"
+                '"subject": 2 to 6 short names for what the question is about, with its abbreviation and other common '
+                "names, such that any page about it uses at least one of them. No qualities (speed, price), no years, "
+                "no words as general as \"model\" or \"method\". If the question names specific things, list those.\n"
+                '"options": if the question asks to compare, rank, list or choose between things, the kind of things in '
+                'a few words, such as "note-taking apps"; otherwise "".\n\nReply as JSON.',
+                schema={"type": "object", "properties": {
+                    "subject": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "string"}},
+                    "options": {"type": "string"}}, "required": ["subject", "options"]},
+                stage="answer_subject", max_tokens=150,
+            )
+            reply = json.loads(raw)
+            subject = [s.strip() for s in reply.get("subject") or [] if isinstance(s, str) and len(s.strip()) > 1]
+            options = reply.get("options")
+            return subject, options.strip()[:80] if isinstance(options, str) else ""
+        except Exception as e:
+            logger.warning(f"Naming the subject failed, using every page: {e}")
+            return [], ""
+
+    async def _main_options(
+        self, options: str, pages: Sequence[Any], units: Dict[str, List[Unit]], question: str, subject: Sequence[str],
+    ) -> Dict[str, List[Tuple[Any, str]]]:
+        """
+        The things to compare that the most sites talk about, each with what the sources say about it. The
+        model only picks from names the pages use, and each pick is confirmed by the lines about it.
+        """
+        general = {s.lower() for s in subject}
+        found = [f for f in await asyncio.to_thread(frequent_names, pages, 180) if f[0].lower() not in general]
+        picked: List[str] = []
+        for start in range(0, len(found), 60):
+            part = [name for name, _ in found[start:start + 60]]
+            listed = "\n".join(f"{i}. {name}" for i, name in enumerate(part, 1))
+            try:
+                raw = await self.llm_service.generate_response(
+                    f"Names found on web pages about {options}:\n{listed}\n\n"
+                    f"Which of them are names of individual {options}? Leave out companies, licenses, tools, "
+                    f"benchmarks, general words, and things that are not {options}.\n\n"
+                    'Reply as JSON: {"chosen": [numbers]}',
+                    schema={"type": "object", "properties": {
+                        "chosen": {"type": "array", "maxItems": 25, "items": {"type": "integer"}}}, "required": ["chosen"]},
+                    stage="answer_names", max_tokens=160,
+                )
+                chosen = {n for n in json.loads(raw).get("chosen") or [] if isinstance(n, int)}
+                picked += [name for i, name in enumerate(part, 1) if i in chosen]
+            except Exception as e:
+                logger.warning(f"Finding the main names failed: {e}")
+        def full_name(name: str) -> str:
+            """"Qwen3" names chat models too, and "Qwen3-TTS-12Hz" is one version: both stand for "Qwen3-TTS"."""
+            related = [f for f, _ in found if any(g in f.lower() for g in general) and (
+                re.match(rf"{re.escape(f)}\b", name, re.I) or re.match(rf"{re.escape(name)}\b", f, re.I))]
+            return min(related, key=len, default=name)
+
+        picked = list(dict.fromkeys(full_name(name) for name in picked))
+        wanted = set(tokens(question))
+        confirmed: Dict[str, List[Tuple[Any, str]]] = {}
+        for name in picked:
+            # "Kokoro" already stands for "Kokoro-82M"
+            if len(confirmed) == MAX_OPTIONS or any(re.match(rf"{re.escape(n)}\b", name, re.I) for n in confirmed):
+                continue
+            facts = await asyncio.to_thread(facts_about, name, pages, units, wanted, 6)
+            if len(facts) > 1 and await self._is_one_of(name, options, facts):
+                confirmed[name] = facts
+        return confirmed if len(confirmed) > 1 else {}
+
+    async def _is_one_of(self, name: str, options: str, facts: List[Tuple[Any, str]]) -> bool:
+        lines = "\n".join(f"- {text[:300]}" for _, text in facts[:4])
+        try:
+            raw = await self.llm_service.generate_response(
+                f"Lines about {name}:\n{lines}\n\nQuestion: is {name} one of the {options}? It is not if it is a "
+                f"company, a tool, a feature, or lacks something that \"{options}\" requires.\n\nReply as JSON.",
+                schema={"type": "object", "properties": {"what_it_is": {"type": "string"}, "is_one": {"type": "boolean"}},
+                        "required": ["what_it_is", "is_one"]},
+                stage="answer_name_check", max_tokens=80,
+            )
+            return json.loads(raw).get("is_one") is True
+        except Exception:
+            return False
+
+    async def _write_profiles(
+        self, question: str, options: str, facts: Dict[str, List[Tuple[Any, str]]], number: Callable[[Passage], int],
+    ) -> str:
+        """One entry per main option, from the sentences and table rows that say most about each."""
+        written: List[str] = []
+        names = list(facts)
+        for start in range(0, len(names), 4):
+            blocks, numbered = [], []
+            for name in names[start:start + 4]:
+                lines = []
+                for page, text in facts[name]:
+                    passage = Passage(page_id=getattr(page, "id", None), url=page.url,
+                                      title=getattr(page, "title", None) or page.url, text=text)
+                    numbered.append((number(passage), passage))
+                    lines.append(f"[{numbered[-1][0]}] {text}")
+                blocks.append(f"{name}:\n" + "\n".join(lines))
+            try:
+                text = await self.llm_service.generate_response(
+                    f"Question: {question}\n\nWhat sources say about some {options}:\n\n" + "\n\n".join(blocks) + "\n\n"
+                    f"Write exactly {len(blocks)} bullets, one for each name above and no others: \"- **Name**: ...\", "
+                    "with two to four short sentences on what the question asks about, one fact in each. Keep exact numbers together with their "
+                    "conditions, such as the hardware or who measured them. Cite the source of every fact as [n]. Use "
+                    "only the lines above, and leave out a point they do not cover.",
+                    stage="answer_profiles", max_tokens=600,
+                )
+            except Exception as e:
+                logger.warning(f"Describing {names[start:start + 4]} failed: {e}")
+                continue
+            for line in self._attribute_citations(self._strip_heading(text), numbered).splitlines():
+                label = re.match(r"^\s*[-*]\s+\*\*(.+?)\*\*", line)
+                name = next((n for n in names[start:start + 4] if label and n.lower() in label.group(1).lower()), None)
+                if name and not any(w.startswith(f"- **{name}**") for w in written):
+                    written.append(f"- **{name}**" + line[label.end():])
+        return "\n".join(written)
 
     def _sample_findings(self, question: str, validated_claims: Optional[Sequence[Any]], k: int = 30) -> List[str]:
         """A diverse sample of the verified claims most relevant to the question."""
@@ -1128,6 +1319,253 @@ class AnswerSynthesizer:
                 "url": source.url,
                 "title": source.title,
                 "page_id": str(source.page_id) if source.page_id else None,
-                "passage": source.text,
+                # The heading marks are for the model; people see the quote as plain text
+                "passage": re.sub(r"(?m)^#{1,6}\s+", "", source.text),
             })
         return text, citations
+
+
+class _SourceCheck:
+    """
+    Removes statements whose numbers belong to something else in the source, and statements that contradict
+    the rest of the report and turn out to be the wrong ones.
+    """
+
+    def __init__(self, writer: AnswerSynthesizer, pages: Sequence[Any], facts: Dict[str, List[Tuple[Any, str]]],
+                 units: Dict[str, List[Unit]], sources: List[Passage], number: Callable[[Passage], int]):
+        self.writer, self.facts, self.units, self.sources, self.number = writer, facts, units, sources, number
+        self.names = list(facts)
+        self.pages = {p.url: p for p in pages}
+        self._asked = 0
+
+    def _cited(self, statement: str) -> List[Any]:
+        numbers = {int(n) for group in _CITATION_RE.findall(statement) for n in re.findall(r"\d+", group)}
+        urls = [self.sources[n - 1].url for n in sorted(numbers) if 1 <= n <= len(self.sources)]
+        return [self.pages[u] for u in urls if u in self.pages]
+
+    async def keep_supported(self, text: str) -> str:
+        lines = text.splitlines()
+        kept: List[str] = []
+        for i, line in enumerate(lines):
+            if _TABLE_ROW_RE.match(line):
+                is_header = _TABLE_DIVIDER_RE.match(line) or (i + 1 < len(lines) and _TABLE_DIVIDER_RE.match(lines[i + 1]))
+                fixed = line if is_header else await self._checked(line)
+                if fixed:
+                    kept.append(fixed)
+                continue
+            marker, label, sentences = self._parts(line)
+            rebuilt = self._joined(marker, label, [(x, await self._checked(x, label)) for x in sentences])
+            if rebuilt or not line.strip():
+                kept.append(rebuilt)
+        return AnswerSynthesizer._clean_markdown_tables(re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip())
+
+    @staticmethod
+    def _parts(line: str) -> Tuple[str, str, List[str]]:
+        """
+        A line as its bullet and bold name, the name alone, and its sentences: every sentence of
+        "- **Kokoro**: It is small. It runs on a CPU." is about Kokoro.
+        """
+        marker, label = re.match(r"^(\s*(?:(?:[-*]|\d+[.)])\s+)?(?:\*\*([^*]+?)(?::\*\*|\*\*:)\s+)?)", line).groups()
+        return marker, label or "", split_sentences(line[len(marker):])
+
+    @staticmethod
+    def _joined(marker: str, label: str, sentences: List[Tuple[str, str]]) -> str:
+        """The line without its removed sentences, or "" when nothing is left. Pairs of (before, after)."""
+        kept, orphaned = [], False
+        for _, after in sentences:
+            # "It needs 6 GB" must not be read as being about whatever now stands before it
+            if after and not (orphaned and not label and _REFERS_BACK_RE.match(after)):
+                kept.append(after)
+                orphaned = False
+            else:
+                orphaned = True
+        return marker + " ".join(kept) if " ".join(kept).strip(" *:") else ""
+
+    @staticmethod
+    def _said(label: str, sentence: str) -> str:
+        return f"{label}: {sentence}" if label else sentence
+
+    def _doubt(self, statement: str, pages: Sequence[Any], label: str) -> Optional[Doubt]:
+        if label and not any(n.lower() in statement.lower() for n in self.names):
+            statement = f"{label}: {statement}"
+        return doubtful_numbers(statement, pages, self.names, self.units)
+
+    async def _checked(self, statement: str, label: str = "") -> str:
+        """The statement, with a better citation if another page supports it, or "" when none does."""
+        cited = self._cited(statement)
+        if not cited:
+            return statement
+        doubt = self._doubt(statement, cited, label)
+        if doubt is None:
+            return statement
+        for page in self.pages.values():
+            if page not in cited and self._doubt(statement, [page], label) is None:
+                unit = next((u for u in self.units[page.url] if set(doubt.numbers) & u.numbers), None)
+                n = self.number(Passage(page_id=getattr(page, "id", None), url=page.url,
+                                        title=getattr(page, "title", None) or page.url, text=unit.text if unit else ""))
+                bare = _CITATION_RE.sub("", statement).rstrip()
+                end = re.search(r"\s*[|.!?]*$", bare).group(0)
+                return f"{bare[:len(bare) - len(end)].rstrip()} [{n}]{' |' if '|' in end else end.strip()}"
+        if doubt.excerpts and self._asked < MAX_DOUBTS and await self._agrees(statement, doubt):
+            return statement
+        logger.info(f"Dropping a statement whose numbers {doubt.numbers} are not given for {doubt.about}: {statement[:140]!r}")
+        return ""
+
+    async def _agrees(self, statement: str, doubt: Doubt) -> bool:
+        self._asked += 1
+        excerpts = "\n".join(f"- {e}" for e in doubt.excerpts)
+        try:
+            raw = await self.writer.llm_service.generate_response(
+                f"Excerpts from a source:\n{excerpts}\n\nStatement: {_CITATION_RE.sub('', statement).strip(' |')}\n\n"
+                f"In the excerpts, what do the numbers {', '.join(doubt.numbers)} belong to? Then decide whether the "
+                f"excerpts give them for {' and '.join(doubt.about)}, as the statement says. If they belong to something "
+                "else, or the excerpts do not say, the answer is false.\n\nReply as JSON.",
+                schema={"type": "object", "properties": {"belongs_to": {"type": "string"}, "supported": {"type": "boolean"}},
+                        "required": ["belongs_to", "supported"]},
+                stage="answer_number_check", max_tokens=120,
+            )
+            return json.loads(raw).get("supported") is True
+        except Exception as e:
+            logger.warning(f"Checking a number failed, keeping the statement: {e}")
+            return True
+
+    @staticmethod
+    def _statements(sections: List[Tuple[str, str]]) -> List[str]:
+        """Every cited sentence and table row of the report."""
+        return [
+            s for _, text in sections for line in text.splitlines() for marker, label, sentences in [_SourceCheck._parts(line)]
+            for s in ([line] if _TABLE_ROW_RE.match(line) else [_SourceCheck._said(label, x) for x in sentences])
+            if _CITATION_RE.search(s)
+        ]
+
+    async def drop_false_claims(self, sections: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+        """Compares what the report says about each main option with what the sources say about it."""
+        statements = list(dict.fromkeys(self._statements(sections)))
+        wrong: Set[str] = set()
+        for name, facts in self.facts.items():
+            about = [s for s in statements if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", s, re.I) and s not in wrong]
+            sheet = "\n".join(f"- {text[:350]}" for _, text in facts)
+            # In a long list a small model overlooks some
+            for start in range(0, min(len(about), 24), 6):
+                part = about[start:start + 6]
+                listed = "\n".join(f"{i}. {_CITATION_RE.sub('', s).strip(' -*|')}" for i, s in enumerate(part, 1))
+                reply = await self._judge(
+                    f"What sources say about {name}:\n{sheet}\n\nStatements from a report:\n{listed}\n\n"
+                    f"Which statements say something about {name} that these lines show to be false, such as a wrong "
+                    "license, a wrong owner or a wrong number? A statement that only adds something the lines do not "
+                    'mention is not false. Usually there are none.\n\nReply as JSON: {"false": [numbers]}',
+                    {"type": "object", "properties": {"false": {"type": "array", "maxItems": 6, "items": {"type": "integer"}}},
+                     "required": ["false"]}, "answer_fact_sheet", 60)
+                for n in reply.get("false") or []:
+                    if isinstance(n, int) and 1 <= n <= len(part) and await self._is_false(part[n - 1], name, sheet):
+                        wrong.add(part[n - 1])
+        return self._remove(sections, wrong, "the sources say otherwise")
+
+    async def _is_false(self, statement: str, name: str, sheet: str) -> bool:
+        """A second look at one statement; a list is easy to misjudge."""
+        reply = await self._judge(
+            f"What sources say about {name}:\n{sheet}\n\nStatement: {_CITATION_RE.sub('', statement).strip(' -*|')}\n\n"
+            f"Compare what the statement says about {name} with the lines.\n"
+            '"verdict": "contradicted" if a line says the opposite or gives another value for the same thing under the same '
+            'conditions (another machine, version or size is not the same), "agrees" if '
+            'the lines say it, "not mentioned" if they do not cover it.\n"line": the line that decides it, or "".\n\n'
+            "Reply as JSON.",
+            {"type": "object", "properties": {
+                "line": {"type": "string"}, "verdict": {"type": "string", "enum": ["contradicted", "agrees", "not mentioned"]}},
+             "required": ["line", "verdict"]}, "answer_fact_check", 200)
+        return reply.get("verdict") == "contradicted"
+
+    async def _judge(self, prompt: str, schema: Dict[str, Any], stage: str, max_tokens: int) -> Dict[str, Any]:
+        """One JSON reply, or nothing when the model gives none: a failed check never removes text."""
+        try:
+            reply = json.loads(await self.writer.llm_service.generate_response(
+                prompt, schema=schema, stage=stage, max_tokens=max_tokens))
+            return reply if isinstance(reply, dict) else {}
+        except Exception as e:
+            logger.warning(f"{stage} failed: {e}")
+            return {}
+
+    def _remove(self, sections: List[Tuple[str, str]], wrong: Set[str], why: str) -> List[Tuple[str, str]]:
+        if wrong:
+            logger.info(f"Dropping statements because {why}: {wrong}")
+            sections = [(h, self._without(t, wrong)) for h, t in sections]
+        return [(h, t) for h, t in sections if t.strip()]
+
+    async def drop_contradictions(self, sections: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+        """Finds statements that cannot both be true, and drops the one its own source does not support."""
+        statements = self._statements(sections)[:90]
+        if len(statements) < 4:
+            return sections
+        listed = "\n".join(f"{i}. {_CITATION_RE.sub('', s).strip(' -*|')}" for i, s in enumerate(statements, 1))
+        try:
+            raw = await self.writer.llm_service.generate_response(
+                f"Statements from one report:\n{listed}\n\n"
+                "Find pairs that contradict each other: both are about the same thing under the same conditions, and "
+                "they cannot both be true. Different wording, different detail, or different conditions (such as other "
+                "hardware or another version) is not a contradiction. Most reports have none.\n\n"
+                'Reply as JSON: {"pairs": [[number, number], ...]}',
+                schema={"type": "object", "properties": {"pairs": {"type": "array", "maxItems": 6, "items": {
+                    "type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer"}}}}, "required": ["pairs"]},
+                stage="answer_contradictions", max_tokens=150,
+            )
+            pairs = [p for p in json.loads(raw).get("pairs") or []
+                     if len(p) == 2 and p[0] != p[1] and all(isinstance(n, int) and 1 <= n <= len(statements) for n in p)]
+        except Exception as e:
+            logger.warning(f"Looking for contradictions failed: {e}")
+            return sections
+        wrong: Set[str] = set()
+        for a, b in pairs:
+            one, other = statements[a - 1], statements[b - 1]
+            if not await self._cannot_both_be_true(one, other):
+                continue
+            holds = [await self._stated(s) for s in (one, other)]
+            if holds == [True, False] or holds == [False, True]:
+                wrong.add(other if holds[0] else one)
+        return self._remove(sections, wrong, "they contradict better supported ones")
+
+    async def _cannot_both_be_true(self, one: str, other: str) -> bool:
+        """A second look at one pair: in a long list, two different facts are easily taken for a conflict."""
+        first, second = (_CITATION_RE.sub("", s).strip(" -*|") for s in (one, other))
+        reply = await self._judge(
+            f"A: {first}\nB: {second}\n\nName the thing and the property that A and B both give a value for, if there is one. "
+            "Then decide: do they give different values for the same property of the same thing, so that one of them must be "
+            "wrong? If they are about different things, properties, versions or conditions, the answer is false.\n\nReply as JSON.",
+            {"type": "object", "properties": {"shared_property": {"type": "string"}, "one_must_be_wrong": {"type": "boolean"}},
+             "required": ["shared_property", "one_must_be_wrong"]}, "answer_contradiction_check", 100)
+        return reply.get("one_must_be_wrong") is True
+
+    @staticmethod
+    def _without(text: str, wrong: Set[str]) -> str:
+        kept = []
+        for line in text.splitlines():
+            # A table row that is gone must not leave an empty line, which would end the table
+            if _TABLE_ROW_RE.match(line):
+                kept += [line] if line not in wrong else []
+                continue
+            marker, label, sentences = _SourceCheck._parts(line)
+            pairs = [(x, "" if _SourceCheck._said(label, x) in wrong else x) for x in sentences]
+            rest = line if all(after for _, after in pairs) else _SourceCheck._joined(marker, label, pairs)
+            if rest or not line.strip():
+                kept.append(rest)
+        return AnswerSynthesizer._clean_markdown_tables("\n".join(kept)).strip()
+
+    async def _stated(self, statement: str) -> bool:
+        """Whether the cited page says this, going by the parts of it that share the most words."""
+        terms = set(tokens(_CITATION_RE.sub("", statement)))
+        near = sorted(
+            ((len(terms & set(tokens(f"{u.context} {u.text}"))), p.url, u.index) for p in self._cited(statement) for u in self.units[p.url]),
+            reverse=True)[:4]
+        excerpts = [f"{self.units[url][i].context}: {self.units[url][i].text}"[:400] for _, url, i in near]
+        if not excerpts:
+            return False
+        listed = "\n".join(f"- {e}" for e in excerpts)
+        try:
+            raw = await self.writer.llm_service.generate_response(
+                f"Excerpts from a source:\n{listed}\n\nStatement: {_CITATION_RE.sub('', statement).strip(' -*|')}\n\n"
+                "Do the excerpts say this, including every number, name and condition in it? Reply as JSON.",
+                schema={"type": "object", "properties": {"stated": {"type": "boolean"}}, "required": ["stated"]},
+                stage="answer_statement_check", max_tokens=20,
+            )
+            return json.loads(raw).get("stated") is True
+        except Exception:
+            return True

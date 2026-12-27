@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import re
 import asyncio
 import httpx
 from typing import List, Tuple
@@ -47,6 +48,10 @@ class ClaimExtractor:
         while start < text_len:
             end = min(start + max_chunk_size, text_len)
             chunk = text[start:end]
+            # What a table or list is about is often said only in the heading above it
+            headings = re.findall(r"(?m)^#{1,6}\s+.*$", text[:start])
+            if headings and not chunk.lstrip().startswith("#"):
+                chunk = f"{headings[-1]}\n\n{chunk}"
             chunks.append((chunk_index, chunk))
 
             # Move forward by non-overlapping size

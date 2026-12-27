@@ -107,6 +107,8 @@ Small models misquote and make things up, so the important checks do not rely on
 
 - **Quotes must exist.** Every fact needs a quote that is really on the page. A near miss is replaced with the real sentence, and a quote with no match is thrown away.
 - **Every sentence needs a source.** Uncited sentences are matched to the passage that supports them, or removed.
+- **Numbers must belong to the right thing.** A score, price or speed is checked against the sentence or table cell it came from, so one model's result is not given to another.
+- **Comparisons cover the main options.** Names that many of the sources discuss each get an entry, and any left out are listed and lower the coverage score.
 - **Gaps are admitted.** The finished report is graded against the original questions, and anything left open is listed.
 
 [How it works](docs/how-it-works.md) covers the full pipeline, the agent and the mention finder.
