@@ -1,3 +1,4 @@
+import { recordedSessionIds } from "@/lib/recorded";
 import { SiteHeader } from "@/components/layout/SiteHeader";
 import { ResearchWorkspace } from "@/components/research/ResearchWorkspace";
 
@@ -5,6 +6,10 @@ interface SessionPageProps {
   params: Promise<{
     sessionId: string;
   }>;
+}
+
+export function generateStaticParams() {
+  return recordedSessionIds().map((sessionId) => ({ sessionId }));
 }
 
 export default async function SessionPage({ params }: SessionPageProps) {

@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useDeferredValue, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, X } from "lucide-react";
+import { ExternalLink, Search, X } from "lucide-react";
 import { getSourceGraph } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import type { GraphSource, GraphTopic, SourceGraph } from "@/types/source-graph";
 import { GraphCanvas } from "./GraphCanvas";
+
+type GraphFilter = "all" | "cited" | "agreements";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
@@ -65,7 +68,7 @@ function Overview({ graph, sourceOf, onSelect }: PanelProps) {
         {graph.links.length > 0 && (
           <li className="flex items-center gap-3"><span className="w-8 shrink-0 border-t-2 border-dashed border-ink" />One page links to the other</li>
         )}
-        <li className="flex items-center gap-3"><span className="w-8 shrink-0 text-center font-semibold">Aa</span>White names are cited in the report</li>
+        <li className="flex items-center gap-3"><span className="w-8 shrink-0 text-center font-semibold">Aa</span>Stronger names are cited in the report</li>
       </ul>
       {alone.length > 0 && (
         <p className="mt-5 text-sm text-ink-soft">
@@ -178,6 +181,10 @@ function SourceDetails({ source, graph, sourceOf, onSelect }: PanelProps & { sou
 
 export function SourceGraphView({ sessionId, live }: { sessionId: string; live: boolean }) {
   const [selected, setSelected] = useState<string | null>(null);
+  const [filter, setFilter] = useState<GraphFilter>("all");
+  const [search, setSearch] = useState("");
+  // Placing the names again takes a moment, so typing does not wait for it
+  const needle = useDeferredValue(search.trim().toLowerCase());
   const { data: graph, error } = useQuery({
     queryKey: ["source-graph", sessionId],
     queryFn: () => getSourceGraph(sessionId),
@@ -190,8 +197,37 @@ export function SourceGraphView({ sessionId, live }: { sessionId: string; live: 
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const filteredGraph = useMemo<SourceGraph | null>(() => {
+    if (!graph) return null;
+    let sources = graph.sources;
+    if (filter === "cited") {
+      sources = sources.filter((s) => s.citation !== null);
+    } else if (filter === "agreements") {
+      const agreeingIds = new Set((graph.agreements ?? []).flatMap((a) => [a.source, a.target]));
+      sources = sources.filter((s) => agreeingIds.has(s.id));
+    }
+    if (needle) {
+      // A topic brings along the sources it joins
+      const named = new Set(graph.topics.filter((t) => t.name.toLowerCase().includes(needle)).map((t) => t.id));
+      const joined = new Set(graph.topic_lines.filter((l) => named.has(l.topic)).map((l) => l.source));
+      sources = sources.filter(
+        (s) => joined.has(s.id) || s.site.toLowerCase().includes(needle) || s.title.toLowerCase().includes(needle)
+      );
+    }
+    const sourceIds = new Set(sources.map((s) => s.id));
+    const topic_lines = graph.topic_lines.filter((l) => sourceIds.has(l.source));
+    const topicIds = new Set(topic_lines.map((l) => l.topic));
+    const topics = graph.topics.filter((t) => topicIds.has(t.id));
+    const links = graph.links.filter((l) => sourceIds.has(l.source) && sourceIds.has(l.target));
+    const agreements =
+      graph.agreements === null
+        ? null
+        : graph.agreements.filter((a) => sourceIds.has(a.source) && sourceIds.has(a.target));
+    return { ...graph, sources, topics, topic_lines, links, agreements };
+  }, [graph, filter, needle]);
+
   if (error && !graph) return <p className="text-missing">The graph could not be loaded. {error.message}</p>;
-  if (!graph) return <p className="working text-ink-soft">Connecting the sources…</p>;
+  if (!graph || !filteredGraph) return <p className="working text-ink-soft">Connecting the sources…</p>;
   if (graph.sources.length < 2) {
     return <p className="text-ink-soft">{live ? "The graph appears once two pages have been read." : "Fewer than two pages were read, so there is nothing to connect."}</p>;
   }
@@ -202,13 +238,64 @@ export function SourceGraphView({ sessionId, live }: { sessionId: string; live: 
   const panel = { graph, sourceOf, onSelect: setSelected };
 
   return (
-    <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_21rem]">
-      <GraphCanvas graph={graph} selected={selected} onSelect={setSelected} />
-      <aside aria-label="Details" className="rounded-xl bg-surface p-5 lg:sticky lg:top-6 lg:max-h-[calc(100svh-3rem)] lg:self-start lg:overflow-y-auto">
-        <div key={selected ?? "overview"} className="slide-in [--from-x:12px]">
-          {source ? <SourceDetails source={source} {...panel} /> : topic ? <TopicDetails topic={topic} {...panel} /> : <Overview {...panel} />}
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <div role="group" aria-label="Filter graph" className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ["all", "All sources"],
+              ["cited", "Cited only"],
+              ["agreements", "Agreements only"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={filter === id}
+              onClick={() => setFilter(id)}
+              className={cn(
+                "rounded-md px-2.5 py-1.5 text-xs font-semibold",
+                filter === id ? "bg-ink text-paper" : "bg-surface text-ink-soft hover:text-ink"
+              )}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-      </aside>
+        <label className="relative ml-auto flex items-center max-sm:ml-0 max-sm:w-full">
+          <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-soft" aria-hidden="true" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Find a source or topic…"
+            aria-label="Find a source or topic in the graph"
+            className="h-9 w-full rounded-md bg-surface pl-8 pr-3 text-sm placeholder:text-ink-soft sm:w-52"
+          />
+        </label>
+      </div>
+
+      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_21rem]">
+        {filteredGraph.sources.length > 0 ? (
+          <GraphCanvas graph={filteredGraph} selected={selected} onSelect={setSelected} />
+        ) : (
+          <div className="grid min-h-[300px] place-items-center rounded-xl bg-surface p-8 text-center text-ink-soft">
+            No sources match this filter.
+          </div>
+        )}
+        <aside
+          aria-label="Details"
+          className={cn(
+            "rounded-xl bg-surface p-5 lg:sticky lg:top-6 lg:max-h-[calc(100svh-3rem)] lg:self-start lg:overflow-y-auto",
+            selected &&
+              "max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:z-30 max-lg:max-h-[65svh] max-lg:overflow-y-auto max-lg:rounded-b-none max-lg:border-t max-lg:border-line max-lg:shadow-2xl"
+          )}
+        >
+          <div key={selected ?? "overview"} className="slide-in [--from-x:12px] max-lg:[--from-x:0] max-lg:[--from-y:32px]">
+            {source ? <SourceDetails source={source} {...panel} /> : topic ? <TopicDetails topic={topic} {...panel} /> : <Overview {...panel} />}
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }

@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState, type PointerEvent } from "react";
 import { Wordmark } from "@/components/layout/SiteHeader";
+import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { SAMPLE_TERM } from "@/lib/sample-sites";
 import { Composer, type ComposerTask } from "./Composer";
 import { HomeWall } from "./HomeWall";
@@ -38,9 +39,12 @@ export function HomeScreen({ initialTask = "report" }: { initialTask?: ComposerT
       <section className="bg-field text-field-ink">
         <div className="flex items-center justify-between gap-6 px-4 py-4 sm:px-8">
           <Wordmark />
-          <p className="text-right text-sm max-md:hidden">
-            Sites found by one search for {SAMPLE_TERM}. Wider names mention it more.
-          </p>
+          <div className="flex items-center gap-4">
+            <p className="text-right text-sm max-md:hidden">
+              Sites found by one search for {SAMPLE_TERM}. Wider names mention it more.
+            </p>
+            <ThemeToggle className="text-field-ink/80 hover:bg-surface/40 hover:text-field-ink" />
+          </div>
         </div>
         <div
           ref={wallRef}

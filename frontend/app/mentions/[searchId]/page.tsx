@@ -1,8 +1,13 @@
+import { recordedMentionIds } from "@/lib/recorded";
 import { SiteHeader } from "@/components/layout/SiteHeader";
 import { MentionResultsView } from "@/components/mentions/MentionResultsView";
 
 interface MentionSearchPageProps {
   params: Promise<{ searchId: string }>;
+}
+
+export function generateStaticParams() {
+  return recordedMentionIds().map((searchId) => ({ searchId }));
 }
 
 export default async function MentionSearchPage({ params }: MentionSearchPageProps) {

@@ -19,6 +19,19 @@ import type { SourceGraph } from "@/types/source-graph";
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const REQUEST_TIMEOUT_MS = 120_000;
 
+/** The public website: no backend, only runs recorded earlier and saved as files. */
+export const RECORDED = process.env.NEXT_PUBLIC_RECORDED === "true";
+const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+
+/** Every read goes through here, so the recorded site can answer it from a file. */
+function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  if (!RECORDED) return fetch(`${getApiBaseUrl()}/api/v1${path}`, init);
+  if (init?.method && init.method !== "GET") {
+    throw new ApiError("This website only replays recorded runs. Install ResearchOS to start your own.");
+  }
+  return fetch(`${BASE_PATH}/demo/api/v1${path}.json`);
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -72,8 +85,8 @@ export async function createResearch(
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
   try {
-    const response = await fetch(
-      `${getApiBaseUrl()}/api/v1/research/run-iterative/start`,
+    const response = await apiFetch(
+      "/research/run-iterative/start",
       {
         method: "POST",
         headers: {
@@ -148,7 +161,7 @@ export async function createResearch(
 export async function getResearchLiveStatus(
   sessionId: string
 ): Promise<LiveResearchStatus> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/research/${sessionId}/live`, {
+  const response = await apiFetch(`/research/${sessionId}/live`, {
     headers: { Accept: "application/json" },
   });
 
@@ -166,7 +179,7 @@ export async function getResearchLiveStatus(
 export async function getResearchTimeline(
   sessionId: string
 ): Promise<TelemetryEventRead[]> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/research/${sessionId}/timeline`, {
+  const response = await apiFetch(`/research/${sessionId}/timeline`, {
     headers: { Accept: "application/json" },
   });
 
@@ -184,7 +197,7 @@ export async function getResearchTimeline(
 export async function getResearchMetrics(
   sessionId: string
 ): Promise<ResearchMetrics> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/research/${sessionId}/metrics`, {
+  const response = await apiFetch(`/research/${sessionId}/metrics`, {
     headers: { Accept: "application/json" },
   });
 
@@ -202,7 +215,7 @@ export async function getResearchMetrics(
 export async function getResearchSources(
   sessionId: string
 ): Promise<ResearchSourcesResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/research/${sessionId}/sources`, {
+  const response = await apiFetch(`/research/${sessionId}/sources`, {
     headers: { Accept: "application/json" },
   });
 
@@ -220,7 +233,7 @@ export async function getResearchSources(
 export async function getResearchKnowledge(
   sessionId: string
 ): Promise<KnowledgeGraphResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/research/${sessionId}/knowledge`, {
+  const response = await apiFetch(`/research/${sessionId}/knowledge`, {
     headers: { Accept: "application/json" },
   });
 
@@ -236,7 +249,7 @@ export async function getResearchKnowledge(
 }
 
 export async function getSourceGraph(sessionId: string): Promise<SourceGraph> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/research/${sessionId}/graph`, {
+  const response = await apiFetch(`/research/${sessionId}/graph`, {
     headers: { Accept: "application/json" },
   });
 
@@ -254,7 +267,7 @@ export async function getSourceGraph(sessionId: string): Promise<SourceGraph> {
 export async function getResearchReasoning(
   sessionId: string
 ): Promise<ReasoningResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/research/${sessionId}/reasoning`, {
+  const response = await apiFetch(`/research/${sessionId}/reasoning`, {
     headers: { Accept: "application/json" },
   });
 
@@ -273,7 +286,7 @@ export async function getResearchReasoning(
  * Fetch the final cited answer for a session. Resolves to null while no answer exists yet.
  */
 export async function getResearchAnswer(sessionId: string): Promise<ResearchAnswer | null> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/research/${sessionId}/answer`, {
+  const response = await apiFetch(`/research/${sessionId}/answer`, {
     headers: { Accept: "application/json" },
   });
 
@@ -295,7 +308,7 @@ export async function getResearchAnswer(sessionId: string): Promise<ResearchAnsw
 async function mentionsRequest<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${getApiBaseUrl()}/api/v1/mentions${path}`, {
+    response = await apiFetch(`/mentions${path}`, {
       ...init,
       headers: { Accept: "application/json", "Content-Type": "application/json" },
     });
@@ -344,7 +357,7 @@ export function getMentionExportUrl(searchId: string): string {
 }
 
 async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1${path}`, { headers: { Accept: "application/json" } });
+  const response = await apiFetch(path, { headers: { Accept: "application/json" } });
   const data = await parseJsonResponse(response);
   if (!response.ok) {
     throw new ApiError(extractErrorMessage(data, `Request failed with status ${response.status}.`), response.status);

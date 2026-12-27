@@ -309,6 +309,11 @@ export function Composer({ task, onTaskChange, text, onTextChange, demo, onTouch
             {pending ? <Loader2 className="h-5 w-5 animate-spin" /> : <ArrowUp className="h-5 w-5" />}
             {task === "report" ? "Start research" : "Find mentions"}
           </button>
+          <p className="w-full px-1 text-xs text-ink-soft md:hidden">
+            {task === "report"
+              ? `${modeConfig.label}: ${hint}.`
+              : `${MENTION_DEPTHS.find((item) => item.id === depth)?.label ?? depth}: ${hint}.`}
+          </p>
         </div>
       </form>
 

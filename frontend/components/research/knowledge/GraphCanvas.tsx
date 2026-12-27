@@ -166,7 +166,7 @@ export function GraphCanvas({ graph, selected, onSelect }: GraphCanvasProps) {
                   if (element) strokes.current.set(id, element);
                   else strokes.current.delete(id);
                 }}
-                stroke={kind === "agreement" ? "var(--confirmed)" : active ? "var(--marker)" : kind === "link" ? "var(--ink)" : "var(--ink-soft)"}
+                stroke={kind === "agreement" ? "var(--confirmed)" : active ? "var(--marker-line)" : kind === "link" ? "var(--ink)" : "var(--ink-soft)"}
                 strokeWidth={kind === "agreement" ? 2.5 : active ? 1.75 : kind === "link" ? 1.5 : 1}
                 strokeDasharray={kind === "link" ? "5 5" : undefined}
                 style={{

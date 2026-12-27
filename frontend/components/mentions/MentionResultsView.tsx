@@ -20,13 +20,18 @@ const STOP_REASONS: Record<string, string> = {
 };
 
 type View = "all" | "confirmed" | "unopened" | "different";
+type SortBy = "name" | "mentions";
 
 const actionClass =
   "inline-flex items-center gap-2 rounded-md bg-surface px-3.5 py-2 text-sm font-semibold hover:bg-marker hover:text-marker-ink disabled:opacity-50";
 
+function mentionCountOf(site: MentionSite): number {
+  return site.pages.reduce((sum, page) => sum + page.mention_count, 0);
+}
+
 /** How much a site mentions the term, from 0 to 3, on the same scale as the home screen. */
 function weightOf(site: MentionSite): number {
-  const count = site.pages.reduce((sum, page) => sum + page.mention_count, 0);
+  const count = mentionCountOf(site);
   return count >= 40 ? 3 : count >= 12 ? 2 : count >= 4 ? 1 : 0;
 }
 
@@ -57,6 +62,8 @@ export function MentionResultsView({ searchId }: { searchId: string }) {
   const [filter, setFilter] = useState("");
   const needle = useDeferredValue(filter.trim().toLowerCase());
   const [view, setView] = useState<View>("all");
+  const [sortBy, setSortBy] = useState<SortBy>("name");
+  const [hideNonMatches, setHideNonMatches] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
 
   const { data, error, refetch } = useQuery({
@@ -75,14 +82,20 @@ export function MentionResultsView({ searchId }: { searchId: string }) {
 
   const sites = useMemo(
     () =>
-      (data?.sites ?? []).filter((site) => {
-        if (view === "different") return site.meaning === "different";
-        if (site.meaning === "different") return false;
-        if (view === "confirmed") return site.status === "confirmed";
-        if (view === "unopened") return site.status === "preview";
-        return true;
-      }).sort((a, b) => a.site.localeCompare(b.site)),
-    [data, view]
+      (data?.sites ?? [])
+        .filter((site) => {
+          if (view === "different") return site.meaning === "different";
+          if (site.meaning === "different") return false;
+          if (view === "confirmed") return site.status === "confirmed";
+          if (view === "unopened") return site.status === "preview";
+          return true;
+        })
+        .sort((a, b) =>
+          sortBy === "mentions"
+            ? mentionCountOf(b) - mentionCountOf(a) || a.site.localeCompare(b.site)
+            : a.site.localeCompare(b.site)
+        ),
+    [data, view, sortBy]
   );
 
   const matches = useMemo(() => {
@@ -97,6 +110,11 @@ export function MentionResultsView({ searchId }: { searchId: string }) {
         .map((site) => site.site)
     );
   }, [sites, needle]);
+
+  const visibleSites = useMemo(() => {
+    if (!matches || !hideNonMatches) return sites;
+    return sites.filter((site) => matches.has(site.site));
+  }, [sites, matches, hideNonMatches]);
 
   // Sites that were not there at the last update flash as they arrive. A finished search, or the first
   // look at a running one, has nothing new to point out.
@@ -196,24 +214,57 @@ export function MentionResultsView({ searchId }: { searchId: string }) {
             ))}
           </SlidingMarker>
         </div>
-        <label className="ml-auto flex items-center gap-3 max-sm:ml-0 max-sm:w-full">
-          <span className="sr-only">Highlight sites</span>
-          <input
-            type="search"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            placeholder="Highlight sites about…"
-            className="h-10 w-full rounded-md bg-surface px-3 text-sm placeholder:text-ink-soft sm:w-64"
-          />
-          {matches && <output className="shrink-0 text-sm tabular-nums">{matches.size.toLocaleString()}</output>}
-        </label>
+        <div className="ml-auto flex flex-wrap items-center gap-3 max-sm:ml-0 max-sm:w-full">
+          <div role="group" aria-label="Sort sites" className="flex rounded-md bg-surface p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              aria-pressed={sortBy === "name"}
+              onClick={() => setSortBy("name")}
+              className={cn("rounded px-2 py-1", sortBy === "name" ? "bg-ink text-paper" : "text-ink-soft hover:text-ink")}
+            >
+              A–Z
+            </button>
+            <button
+              type="button"
+              aria-pressed={sortBy === "mentions"}
+              onClick={() => setSortBy("mentions")}
+              className={cn("rounded px-2 py-1", sortBy === "mentions" ? "bg-ink text-paper" : "text-ink-soft hover:text-ink")}
+            >
+              Most mentions
+            </button>
+          </div>
+          <label className="flex items-center gap-2 max-sm:w-full">
+            <span className="sr-only">Highlight sites</span>
+            <input
+              type="search"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              placeholder="Highlight sites about…"
+              className="h-10 w-full rounded-md bg-surface px-3 text-sm placeholder:text-ink-soft sm:w-56"
+            />
+            {matches && <output className="shrink-0 text-sm tabular-nums">{matches.size.toLocaleString()}</output>}
+          </label>
+          {matches && (
+            <button
+              type="button"
+              aria-pressed={hideNonMatches}
+              onClick={() => setHideNonMatches((v) => !v)}
+              className={cn(
+                "rounded-md px-2.5 py-1.5 text-xs font-semibold",
+                hideNonMatches ? "bg-marker text-marker-ink" : "bg-surface text-ink-soft hover:text-ink"
+              )}
+            >
+              {hideNonMatches ? "Showing matches only" : "Only matches"}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className={cn("mt-6 grid gap-8", open && "lg:grid-cols-[minmax(0,1fr)_400px]")}>
         <div className="min-w-0">
-          {sites.length > 0 ? (
+          {visibleSites.length > 0 ? (
             <ul className="-mx-1 flex flex-wrap items-baseline gap-y-0.5 text-[17px] leading-snug">
-              {sites.map((site) => (
+              {visibleSites.map((site) => (
                 <li key={site.site} className="max-w-full">
                   <button
                     type="button"

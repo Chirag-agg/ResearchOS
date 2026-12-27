@@ -48,13 +48,19 @@ interface StreamEvent {
   metadata: Record<string, unknown>;
 }
 
+function eventKey(event: Pick<TelemetryEventRead, "timestamp" | "stage" | "event_type" | "message" | "url">): string {
+  return `${event.timestamp}|${event.stage}|${event.event_type}|${event.url ?? ""}|${event.message ?? ""}`;
+}
+
 export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
   const [status, setStatus] = useState<LiveResearchStatus | null>(null);
   const [events, setEvents] = useState<TelemetryEventRead[]>([]);
   const [metrics, setMetrics] = useState<ResearchMetrics | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [connection, setConnection] = useState<"connecting" | "live" | "reconnecting">("connecting");
 
   const eventsListRef = useRef<HTMLDivElement>(null);
+  const seenKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     // Scroll the event list only; scrollIntoView would also drag the whole page down
@@ -76,13 +82,18 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
         ]);
         if (mounted) {
           if (liveRes) setStatus(liveRes);
-          if (timelineRes) setEvents(timelineRes);
+          if (timelineRes) {
+            seenKeysRef.current = new Set(timelineRes.map(eventKey));
+            setEvents(timelineRes);
+          }
           if (metricsRes) setMetrics(metricsRes);
+          return liveRes;
         }
       } catch (err) {
         console.error("Failed to fetch initial telemetry", err);
         setError("Failed to load initial telemetry data.");
       }
+      return null;
     }
 
     async function pollLiveAndMetrics() {
@@ -92,24 +103,43 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
         if (mounted) {
           setStatus(liveRes);
           setMetrics(metricsRes);
+          if (liveRes.state !== "running") {
+            if (pollInterval) {
+              clearInterval(pollInterval);
+              pollInterval = null;
+            }
+            if (sse) {
+              sse.close();
+              sse = null;
+            }
+          }
         }
-      } catch (err) {
+      } catch {
         // ignore polling errors
       }
     }
 
-    fetchInitial().then(() => {
+    fetchInitial().then((initialStatus) => {
       if (!mounted) return;
+      if (initialStatus && initialStatus.state !== "running") {
+        setConnection("live");
+        return;
+      }
 
       // Start SSE for instant updates
       sse = new EventSource(
         `${getApiBaseUrl()}/api/v1/research/${sessionId}/stream`
       );
 
+      sse.onopen = () => {
+        if (mounted) setConnection("live");
+      };
+
       sse.onmessage = (e) => {
         try {
           const data = JSON.parse(e.data) as StreamEvent;
-          
+          if (mounted) setConnection("live");
+
           setStatus((prev) => {
             if (!prev) return prev;
             return {
@@ -122,32 +152,31 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
             };
           });
 
-          // Append to events timeline
-          setEvents((prev) => {
-            // Only add if it's not a duplicate (simple check)
-            // The stream doesn't give event IDs, so we approximate
-            return [
-              ...prev,
-              {
-                id: Math.random().toString(36).substring(7),
-                session_id: sessionId,
-                timestamp: data.timestamp,
-                stage: data.stage,
-                event_type: data.event_type,
-                message: data.message,
-                url: data.url,
-                metadata_json: JSON.stringify(data.metadata),
-              } as TelemetryEventRead,
-            ];
-          });
+          const key = eventKey(data);
+          if (seenKeysRef.current.has(key)) return;
+          seenKeysRef.current.add(key);
+
+          // Append to events timeline with a deterministic key
+          setEvents((prev) => [
+            ...prev,
+            {
+              id: key,
+              session_id: sessionId,
+              timestamp: data.timestamp,
+              stage: data.stage,
+              event_type: data.event_type,
+              message: data.message,
+              url: data.url,
+              metadata_json: JSON.stringify(data.metadata),
+            } as TelemetryEventRead,
+          ]);
         } catch (err) {
           console.error("Error parsing SSE event", err);
         }
       };
 
       sse.onerror = () => {
-        // SSE drops occasionally, we can just let browser auto-reconnect
-        console.log("SSE error or connection dropped. Reconnecting...");
+        if (mounted) setConnection("reconnecting");
       };
 
       // Poll metrics and counts every 3 seconds to keep UI completely accurate
@@ -202,8 +231,13 @@ export function LiveResearchMonitor({ sessionId }: LiveResearchMonitorProps) {
   return (
     <div className="grid gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_380px]">
       <div className="min-w-0">
-        <h2 className={cn("text-3xl font-extrabold tracking-tight sm:text-4xl", status.state === "failed" && "text-missing")} role="status">
+        <h2 className={cn("flex flex-wrap items-center gap-3 text-3xl font-extrabold tracking-tight sm:text-4xl", status.state === "failed" && "text-missing")} role="status">
           <span key={heading} className="slide-in inline-block [--from-x:0] [--from-y:10px]">{heading}</span>
+          {running && connection === "reconnecting" && (
+            <span className="rounded-md bg-partial-wash px-2 py-0.5 text-xs font-semibold text-partial">
+              Reconnecting...
+            </span>
+          )}
         </h2>
         {running && status.last_message && (
           <p className="mt-2 line-clamp-2 break-words text-ink-soft">{status.last_message}</p>

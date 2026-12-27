@@ -32,7 +32,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try{if(localStorage.getItem("researchos-theme")==="paper")document.documentElement.dataset.theme="paper";}catch(e){}`,
+          }}
+        />
+      </head>
       <body className={`${archivo.variable} ${literata.variable} min-h-screen font-sans`}>
         <Providers>
           {children}

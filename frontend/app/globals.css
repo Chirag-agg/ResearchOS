@@ -17,6 +17,8 @@
   --ink-soft: #aeadd6;
   --marker: #ffe534;
   --marker-ink: #1c1a4a;
+  /* The marker as a thin line, which has to stand out from the page by itself */
+  --marker-line: #ffe534;
   --field: #15143a;
   --field-ink: #ffe534;
   --confirmed: #7ce8b5;
@@ -25,6 +27,27 @@
   --partial-wash: #46431f;
   --missing: #ff9dbf;
   --missing-wash: #57234b;
+}
+
+/* Optional light "paper" reading theme */
+:root[data-theme="paper"] {
+  color-scheme: light;
+  --paper: #f7f5ee;
+  --surface: #ece8dc;
+  --line: #cfc9b8;
+  --ink: #1b1a2e;
+  --ink-soft: #56546b;
+  --marker: #ffe534;
+  --marker-ink: #1c1a4a;
+  --marker-line: #a87a00;
+  --field: #15143a;
+  --field-ink: #ffe534;
+  --confirmed: #0f6b47;
+  --confirmed-wash: #d5f2e4;
+  --partial: #8a6400;
+  --partial-wash: #fff1b8;
+  --missing: #9e2452;
+  --missing-wash: #fadbe7;
 }
 
 @theme inline {
@@ -302,5 +325,40 @@
   ::view-transition-old(*),
   ::view-transition-new(*) {
     animation: none !important;
+  }
+}
+
+/* Clean print / Save as PDF styling for reports */
+@media print {
+  :root,
+  :root[data-theme="paper"] {
+    color-scheme: light;
+    --paper: #ffffff;
+    --surface: #f5f5f5;
+    --line: #d4d4d4;
+    --ink: #111111;
+    --ink-soft: #525252;
+    --marker: #fff08a;
+    --marker-ink: #111111;
+    --confirmed: #0f6b47;
+    --confirmed-wash: #e6f5ee;
+    --partial: #7a5800;
+    --partial-wash: #fff4cc;
+    --missing: #9e2452;
+    --missing-wash: #fce8f0;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  a {
+    text-decoration: none;
+  }
+
+  .marked {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
   }
 }
