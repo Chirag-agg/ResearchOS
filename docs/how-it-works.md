@@ -34,7 +34,9 @@ question
   └─ write the report
 ```
 
-**Quotes are checked by code, not only by the model.** Small models often paraphrase a "word for word" quote and change a detail, such as a number. A near miss is replaced with the real sentence before the claim is verified against it. A quote with no match in the page is discarded.
+**Newer pages count for more when the question is about now**, such as "best", "latest" or "current".
+
+**Quotes are checked by code, not only by the model.** Numbers are too: a claim with a number that is not in its quote is marked as weakly supported. Small models often paraphrase a "word for word" quote and change a detail, such as a number. A near miss is replaced with the real sentence before the claim is verified against it. A quote with no match in the page is discarded.
 
 ## Writing the report
 
@@ -64,7 +66,8 @@ Agent mode has no fixed rounds:
 2. Researchers work on the tasks in parallel. Each one searches, chooses which results to open, notes facts with exact quotes, and searches again if its task is not answered.
 3. A review marks which tasks are answered and adds new ones for the gaps, using names and details found so far. This is how it answers questions that take several steps.
 4. Every fact is checked against its quote, and the quote must be on the page.
-5. A question with one short answer gets that answer, its evidence and a confidence level. If confidence is low, the researchers go out again. Other questions get a cited report.
+5. For reports, it also looks for points that at least three different sites make, whichever task they were read for. These are checked like any other fact, and the ones a complete answer needs go into the report. This catches what no task asked about.
+6. A question with one short answer gets that answer, its evidence and a confidence level. If confidence is low, the researchers go out again. Other questions get a cited report.
 
 The [`AGENT_*` settings](configuration.md#agent) control how much it searches.
 
@@ -136,7 +139,7 @@ app/
     ├── research_agent.py         the agent
     ├── agent_runner.py           saves an agent run and reports its progress
     ├── retrieval_pipeline.py     search, ranking and fetching
-    ├── connectors/               SearXNG, arXiv, Semantic Scholar
+    ├── connectors/               SearXNG, arXiv, Semantic Scholar, GitHub, Hugging Face
     ├── scraper.py                Playwright and Trafilatura; PDFs with pypdf
     ├── net_guard.py              keeps page fetching off private addresses
     ├── llm.py                    planning and general model calls
@@ -147,6 +150,7 @@ app/
     ├── source_graph.py           how the sources connect
     ├── gap_discovery.py          grades sub-questions and finds gaps
     ├── research_planner.py       follow-up searches
+    ├── common_points.py          points that several sites make
     ├── answer_synthesizer.py     passage selection and the report
     ├── mention_finder.py         finds the sites that mention a term
     ├── mention_sources.py        the open data sources it asks

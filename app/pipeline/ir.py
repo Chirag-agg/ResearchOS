@@ -1,5 +1,5 @@
 from typing import List, Optional, Dict, Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from enum import Enum
 import hashlib
 
@@ -56,8 +56,7 @@ class DocumentNode(BaseModel):
     offsets: NodeOffsets = Field(default_factory=NodeOffsets)
     provenance: ProvenanceMetadata = Field(default_factory=ProvenanceMetadata)
 
-    class Config:
-        frozen = True
+    model_config = ConfigDict(frozen=True)
 
 # Specific Node Subclasses
 

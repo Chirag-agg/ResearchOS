@@ -42,6 +42,8 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "AGENT_PASSAGES_PER_PAGE": 10,
         "AGENT_FACTS_FOR_ANSWER": 80,
         "AGENT_REPORT_SECTIONS": 12,
+        "AGENT_SURVEY_PAGES": 30,
+        "AGENT_SKIMMED_PAGES": 6,
     },
 }
 
@@ -61,6 +63,10 @@ class Settings(BaseSettings):
     # LLM backend: "ollama" (native API) or "openai" (any OpenAI-compatible server, e.g. vLLM or SGLang)
     LLM_BACKEND: Literal["ollama", "openai"] = "ollama"
     LLM_MODEL: str = "llama3"
+    # Optional two-tier local model routing: e.g. use a stronger model for planning and final report
+    # writing while keeping LLM_MODEL for high-volume claim extraction and validation.
+    PLANNER_LLM_MODEL: Optional[str] = None
+    SYNTHESIS_LLM_MODEL: Optional[str] = None
     # OpenAI-compatible server, used when LLM_BACKEND=openai
     OPENAI_BASE_URL: str = "http://localhost:8000/v1"
     OPENAI_API_KEY: str = ""
@@ -98,8 +104,15 @@ class Settings(BaseSettings):
     # Semantic Scholar (plus OpenAlex, Crossref, PubMed), and the direct APIs are slow and rate-limited.
     ENABLE_ARXIV: bool = False
     ENABLE_SEMANTIC_SCHOLAR: bool = False
+    # Official public API connectors that avoid HTML scraping/bot blocks
+    ENABLE_HUGGINGFACE: bool = False
+    HUGGINGFACE_TOKEN: str = ""
+    ENABLE_GITHUB: bool = False
+    GITHUB_TOKEN: str = ""
     # Optional; without a key Semantic Scholar's shared rate limit often returns HTTP 429
     SEMANTIC_SCHOLAR_API_KEY: str = ""
+    # Cooldown window (hours) before retrying a domain that repeatedly refused visits
+    DOMAIN_COOLDOWN_HOURS: float = 24.0
 
     # Fetching
     MAX_CONCURRENT_FETCHES: int = 5
@@ -148,6 +161,10 @@ class Settings(BaseSettings):
     AGENT_SOURCES_PER_TASK: int = 2
     AGENT_FACTS_FOR_ANSWER: int = 30
     AGENT_REPORT_SECTIONS: int = 6
+    # For reports: pages found by searching the whole question, and pages added per task search. The model
+    # does not read these one by one; they show what sources agree on and can be quoted in the report.
+    AGENT_SURVEY_PAGES: int = 10
+    AGENT_SKIMMED_PAGES: int = 3
     # After this, no new searches start and the answer is written from what was found
     AGENT_TIME_LIMIT_MINUTES: int = 60
     AGENT_SEARCH_TIMEOUT_SECONDS: float = 60.0

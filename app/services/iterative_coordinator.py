@@ -38,6 +38,8 @@ class ValidatedClaim:
     page_id: UUID
     chunk_index: int
     chunk_hash: str
+    # How many sites make this point, when that was counted
+    sites: int = 1
 
 
 logger = logging.getLogger(__name__)
@@ -1120,7 +1122,9 @@ class IterativeResearchCoordinator:
                 )
             return None
         finally:
-            await self._flush_llm_metrics(self.llm_service, session_id, TelemetryStage.REPORT_GENERATION)
+            # The report may be written by a model of its own
+            writer = getattr(self.answer_synthesizer, "llm_service", None) or self.llm_service
+            await self._flush_llm_metrics(writer, session_id, TelemetryStage.REPORT_GENERATION)
 
         # The synthesizer re-grades the sub-questions against the written answer when it can
         sub_question_status = result.get("sub_question_status") or sub_question_status

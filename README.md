@@ -127,7 +127,7 @@ Measured on a laptop with an RTX 3050 (6 GB) and `qwen3.5:4b`.
 | | Facts covered | Sentences cited | Pages read | Time |
 |---|---|---|---|---|
 | Deep | **100%** | 100% | about 46 | about 19 min |
-| Agent | 85% | 100% | about 19 | about 10 min |
+| Agent | **100%** | 100% | about 28 | about 8 min |
 
 These samples are small, so read them as a guide to which mode to use, not as scores to set against published results. To run them yourself, see [Benchmarks](#tests-and-benchmarks).
 

@@ -20,9 +20,12 @@ from app.repositories.search_result import SearchResultRepository
 from app.repositories.session import SessionRepository
 from app.repositories.strategy import StrategyRepository
 from app.repositories.validation import ValidationRepository
+from app.services.answer_synthesizer import AnswerSynthesizer
 from app.services.claim_extractor import ClaimExtractor
 from app.services.connectors.arxiv import ArxivConnector
 from app.services.connectors.base import BaseConnector
+from app.services.connectors.github import GitHubConnector
+from app.services.connectors.huggingface import HuggingFaceConnector
 from app.services.connectors.searxng import SearXNGConnector
 from app.services.connectors.semantic_scholar import SemanticScholarConnector
 from app.services.gap_discovery import GapDiscoveryService
@@ -49,6 +52,10 @@ def build_connectors() -> List[BaseConnector]:
         connectors.append(ArxivConnector())
     if settings.ENABLE_SEMANTIC_SCHOLAR:
         connectors.append(SemanticScholarConnector())
+    if settings.ENABLE_HUGGINGFACE:
+        connectors.append(HuggingFaceConnector(token=settings.HUGGINGFACE_TOKEN))
+    if settings.ENABLE_GITHUB:
+        connectors.append(GitHubConnector(token=settings.GITHUB_TOKEN))
     return connectors
 
 
@@ -70,13 +77,21 @@ def build_iterative_coordinator(
     scraper: Optional[ScraperService] = None,
 ) -> IterativeResearchCoordinator:
     api_url, model = settings.OLLAMA_API_URL, settings.LLM_MODEL
+    planner_model = settings.PLANNER_LLM_MODEL or model
+    synthesis_model = settings.SYNTHESIS_LLM_MODEL or model
+    retrieval_pipeline = build_retrieval_pipeline(scraper)
+    synthesis_llm = LLMService(api_url=api_url, model_name=synthesis_model)
+    answer_synthesizer = AnswerSynthesizer(
+        synthesis_llm,
+        pair_scorer=getattr(retrieval_pipeline, "score_pairs", None),
+    )
     return IterativeResearchCoordinator(
-        llm_service=LLMService(api_url=api_url, model_name=model),
-        retrieval_pipeline=build_retrieval_pipeline(scraper),
+        llm_service=LLMService(api_url=api_url, model_name=planner_model),
+        retrieval_pipeline=retrieval_pipeline,
         page_understanding_service=PageUnderstandingService(api_url=api_url, model_name=model),
         knowledge_builder_service=KnowledgeBuilderService(api_url=api_url, model_name=model),
-        gap_discovery_service=GapDiscoveryService(api_url=api_url, model_name=model),
-        research_planner_service=ResearchPlannerV2(api_url=api_url, model_name=model),
+        gap_discovery_service=GapDiscoveryService(api_url=api_url, model_name=planner_model),
+        research_planner_service=ResearchPlannerV2(api_url=api_url, model_name=planner_model),
         strategy_service=StrategyLearningEngine(api_url=api_url, model_name=model),
         claim_extractor=ClaimExtractor(api_url=api_url, model_name=model),
         claim_validator=ClaimValidator(api_url=api_url, model_name=model),
@@ -94,4 +109,5 @@ def build_iterative_coordinator(
         validation_repo=ValidationRepository(db_session),
         answer_repo=AnswerRepository(db_session),
         telemetry=telemetry,
+        answer_synthesizer=answer_synthesizer,
     )

@@ -27,6 +27,7 @@ from app.repositories.query import QueryRepository
 from app.repositories.search_result import SearchResultRepository
 from app.repositories.session import SessionRepository
 from app.repositories.validation import ValidationRepository
+from app.services.answer_synthesizer import AnswerSynthesizer
 from app.services.iterative_coordinator import ValidatedClaim, _claim_hash
 from app.services.llm import LLMService
 from app.services.research_agent import AgentObserver, AgentResult, ResearchAgent, ResearchTask
@@ -126,7 +127,12 @@ async def run_agent_session(
     max_rounds: Optional[int] = None, llm_service=None, validator=None,
 ) -> AgentResult:
     """Research a question with the agent and save everything under an existing session."""
-    llm_service = llm_service or LLMService(api_url=settings.OLLAMA_API_URL, model_name=settings.LLM_MODEL)
+    writer = None
+    if llm_service is None:
+        llm_service = LLMService(api_url=settings.OLLAMA_API_URL, model_name=settings.LLM_MODEL)
+        if settings.SYNTHESIS_LLM_MODEL:
+            writer = LLMService(api_url=settings.OLLAMA_API_URL, model_name=settings.SYNTHESIS_LLM_MODEL)
+    synthesizer = AnswerSynthesizer(writer, pair_scorer=pipeline.score_pairs) if writer else None
     validator = validator or ClaimValidator(api_url=settings.OLLAMA_API_URL, model_name=settings.LLM_MODEL)
     sessions = SessionRepository(db)
 
@@ -135,7 +141,10 @@ async def run_agent_session(
             await event_bus.publish(event_type, session_id=session_id, payload=payload)
 
     async def save_llm_metrics() -> None:
-        for service, stage in ((llm_service, TelemetryStage.SESSION), (validator, TelemetryStage.VALIDATION)):
+        for service, stage in ((llm_service, TelemetryStage.SESSION), (validator, TelemetryStage.VALIDATION),
+                               (writer, TelemetryStage.REPORT_GENERATION)):
+            if service is None:
+                continue
             metrics = list(getattr(service, "last_llm_metrics", []) or [])
             service.last_llm_metrics = []
             if telemetry:
@@ -149,7 +158,7 @@ async def run_agent_session(
         started = await telemetry.track_start(session_id, TelemetryStage.SESSION, message=f"Agent research started: {question}")
     observer = SessionObserver(db, session_id, telemetry)
     try:
-        result = await ResearchAgent(llm_service, pipeline, validator, observer=observer).run(question, max_rounds)
+        result = await ResearchAgent(llm_service, pipeline, validator, synthesizer, observer=observer).run(question, max_rounds)
         await AnswerRepository(db).create(ResearchAnswer(
             session_id=session_id, question=question, answer_markdown=result.answer_markdown,
             citations_json=json.dumps(result.citations),

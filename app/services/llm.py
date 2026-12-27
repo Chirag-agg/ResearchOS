@@ -1,9 +1,12 @@
+import datetime
 import json
 import logging
+import re
 import httpx
 from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
+from app.utils.recency import is_recency_sensitive
 from app.models.query import QueryIntent, ResearchIntentPlan
 from app.models.llm_metrics import LLMCallMetrics
 from app.services.ollama_utils import ollama_format, ollama_options, post_generate
@@ -76,9 +79,17 @@ class LLMService:
         if adapted_instructions:
             strategy_context = f"Additional Adaptation Instructions:\n{adapted_instructions}\n\n"
 
+        current_year = datetime.datetime.now().year
         valid_intents = [intent.value for intent in QueryIntent]
+        recency_hint = (
+            f"Today's year is {current_year}. When the question asks about current, latest, modern, or "
+            f"best-performing models, tools, or methods, include {current_year} and targeted comparison terms "
+            "(such as benchmark, leaderboard, comparison or evaluation) in several queries "
+            "so results reflect recent evaluations rather than only older academic papers.\n"
+        )
         prompt = (
             "You are an expert research query planner. Given the user's research question, perform a structured intent analysis.\n"
+            f"{recency_hint}"
             "1. Identify the core entities and the relevant timeframe.\n"
             f"2. Choose the search intents that fit. Valid intents are ONLY: {valid_intents}\n"
             "3. Break the question into 3 to 5 specific sub-questions that a complete answer must cover. Each "
@@ -172,6 +183,10 @@ class LLMService:
                     # The question itself is often the best query; search engines handle natural phrasing well
                     if question.strip().lower() not in seen_queries:
                         unique_queries.insert(0, question.strip())
+                    # A question about how things are now needs a query for this year, or one for evaluations
+                    aims_at_now = re.compile(rf"{current_year}|benchmark|leaderboard|evaluation", re.I)
+                    if is_recency_sensitive(question) and not any(aims_at_now.search(q) for q in unique_queries):
+                        unique_queries.append(f"{question.strip()} {current_year}")
                     plan_data["queries"] = unique_queries
                         
                     return ResearchIntentPlan(**plan_data)

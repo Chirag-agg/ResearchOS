@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import json
 import logging
 import re
@@ -19,6 +20,20 @@ PairScorer = Callable[[List[List[str]]], Optional[List[float]]]
 
 _CITATION_RE = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
 _REFERENCE_HEADING_RE = re.compile(r"^\s*#*\s*\**\s*(references|sources|bibliography)\s*\**\s*:?\s*$", re.IGNORECASE)
+_SINGLE_PAPER_DRIFT_RE = re.compile(
+    r"\b(the proposed|this paper|this study|the authors'?|our (?:method|model|framework|approach|system|proposed))\b",
+    re.I,
+)
+
+
+def _is_single_paper_drift(sub_question: str, main_question: str) -> bool:
+    """True when a generated sub-question drifts into referring to one unnamed paper's method."""
+    if _SINGLE_PAPER_DRIFT_RE.search(main_question):
+        return False
+    return bool(_SINGLE_PAPER_DRIFT_RE.search(sub_question))
+
+_TABLE_ROW_RE = re.compile(r"^\s*\|.*\|")
+_TABLE_DIVIDER_RE = re.compile(r"^\s*\|[\s:|-]*-[\s:|-]*\|?\s*$")
 
 # Passages shorter than this are mostly headings or navigation fragments
 _MIN_PASSAGE_CHARS = 120
@@ -96,6 +111,10 @@ def _site(url: str) -> str:
 
 def _jaccard(a: Set[str], b: Set[str]) -> float:
     return len(a & b) / len(a | b) if (a or b) else 0.0
+
+
+# Places in the key findings kept for points that several sites agree on
+AGREED_FINDINGS = 5
 
 
 class AnswerSynthesizer:
@@ -285,11 +304,13 @@ class AnswerSynthesizer:
             "Write the answer in Markdown:\n"
             "1. Start with a direct answer to the question in 2 to 4 sentences.\n"
             "2. Then add one '### ' section per sub-question with the specific details: names, numbers, dates, "
-            "methods, comparisons.\n"
+            "methods, comparisons. When comparing 3 or more models, tools, APIs, or methods, include a concise "
+            "Markdown table with a 'Protocol / Notes' column (use '—' for any metric not reported in the sources).\n"
             "3. End with a '### Gaps and uncertainties' section covering what the sources do not answer or disagree on.\n\n"
             "Rules:\n"
             "- Cite the supporting source after every factual statement using its number in square brackets, "
             "for example [2] or [1][4].\n"
+            "- Do not repeat the same thesis or opening sentence across multiple sections.\n"
             "- Use only information from the sources. If they do not answer something, say so plainly instead of guessing.\n"
             "- Only cite numbers that appear in the source list. Do not add a references list at the end.\n\n"
             "Answer:\n"
@@ -317,9 +338,12 @@ class AnswerSynthesizer:
             f"Sources:\n\n{source_blocks}\n\n"
             f"Verified claims extracted from these sources:\n{claims_text}\n\n"
             f"{covered_text}"
-            "Write the section body (no heading) in 120 to 250 words, as short paragraphs or a bullet list.\n"
-            "- Answer the section question with every specific detail the sources give: names, numbers, "
-            "mechanisms, dates and comparisons. Prefer concrete details over general statements.\n"
+            "Write the section body (no heading) in 120 to 260 words, as short paragraphs, a bullet list, "
+            "or a Markdown comparison table when comparing 3 or more models, tools, or methods.\n"
+            "- Jump straight into facts specific to this section. Do NOT open with a generic summary sentence "
+            "about the overall topic or restate earlier sections.\n"
+            "- Include every specific detail the sources give: names, numbers, mechanisms, dates and comparisons. "
+            "If you include a table, add a 'Protocol / Notes' column and write '—' for missing values rather than guessing.\n"
             "- Cite the supporting source after every factual statement with its number in square brackets, "
             "for example [3] or [2][5]. Only cite numbers from the source list.\n"
             "- If the sources disagree, say so and cite both sides.\n"
@@ -348,7 +372,7 @@ class AnswerSynthesizer:
     def _rank_claims(self, validated_claims: Optional[Sequence[Any]]) -> List[Any]:
         return sorted(
             validated_claims or [],
-            key=lambda c: (getattr(c, "support_score", 0.0) or 0.0, getattr(c, "confidence_score", 0.0) or 0.0),
+            key=lambda c: (getattr(c, "sites", 1), getattr(c, "support_score", 0.0) or 0.0, getattr(c, "confidence_score", 0.0) or 0.0),
             reverse=True,
         )[: self.max_claims]
 
@@ -497,11 +521,16 @@ class AnswerSynthesizer:
         final_status = await self._grade_answer(question, sub_questions, sections) or list(sub_question_status or [])
 
         # Verified claims the sections did not use: the model picks the important ones from a
-        # heuristic shortlist (it can only choose, not write), falling back to the heuristic order
-        shortlist = await asyncio.to_thread(
-            self._key_findings, question, validated_claims, sections, page_lookup, number, 20
+        # heuristic shortlist (it can only choose, not write), falling back to the heuristic order.
+        # Points that several sites agree on come first: they were already judged to belong in the answer
+        agreed = await asyncio.to_thread(
+            self._key_findings, question, [c for c in validated_claims or [] if getattr(c, "sites", 1) > 1],
+            sections, page_lookup, number, AGREED_FINDINGS
         )
-        key_findings = await self._choose_key_findings(question, shortlist, limit=8)
+        shortlist = await asyncio.to_thread(
+            self._key_findings, question, validated_claims, [*sections, ("", "\n".join(agreed))], page_lookup, number, 20
+        )
+        key_findings = agreed + await self._choose_key_findings(question, shortlist, limit=8 - len(agreed))
         key_findings = await asyncio.to_thread(self._drop_paraphrased_findings, key_findings, sections)
 
         if overview:
@@ -517,7 +546,7 @@ class AnswerSynthesizer:
             if item.get("status") in ("partial", "unanswered")
         ]
         if gap_lines:
-            parts.append("### Gaps and uncertainties\n" + "\n".join(gap_lines))
+            parts.append("### Gaps and uncertainties\n" + "\n".join(dict.fromkeys(gap_lines)))
 
         answer_markdown, citations = self._finalize_citations("\n\n".join(parts), sources)
         result = {"answer_markdown": answer_markdown, "citations": citations, "sources_considered": len(pages)}
@@ -573,9 +602,11 @@ class AnswerSynthesizer:
             f"Verified findings from the research:\n{listing}\n\n"
             "Is there an important part of answering the research question (for example a key mechanism, "
             "step, cause or component) that the findings cover but none of the planned sub-questions asks "
-            "about? List at most 2 such additional sub-questions. Each must be specific, must not overlap a "
-            "planned sub-question, and must be part of answering the research question as asked: no "
+            "about? List at most 2 such additional sub-questions. Each must be specific, self-contained, must not "
+            "overlap a planned sub-question, and must be part of answering the research question as asked: no "
             "applications, history, limitations or future unless the research question asks for them. "
+            "NEVER phrase a sub-question about a single unnamed paper (avoid phrases like 'the proposed framework', "
+            "'this paper', 'this study', or 'the authors'). "
             "Return an empty list if the plan already covers everything important.\n\n"
             'Respond ONLY with JSON: {"additional_sub_questions": ["..."]}\n'
         )
@@ -597,10 +628,13 @@ class AnswerSynthesizer:
             return sub_questions
         outline = list(sub_questions)
         for q in additions:
+            if _is_single_paper_drift(q, question):
+                logger.info(f"Dropping single-paper drifted sub-question: {q}")
+                continue
             terms = set(tokens(q))
             if not any(_jaccard(terms, set(tokens(existing))) >= 0.5 for existing in outline):
                 outline.append(q)
-        return outline[:6]
+        return outline[:max(6, len(sub_questions) + 1)]
 
     def _key_findings(
         self,
@@ -656,6 +690,9 @@ class AnswerSynthesizer:
             q_terms = set(tokens(question))
             relevance = [len(t & q_terms) / (len(q_terms) or 1) for _, t in candidates]
             relevant = [r >= 0.3 for r in relevance]
+        # What several sites state was already judged to belong in the answer
+        agreed = [getattr(c, "sites", 1) > 1 for c, _ in candidates]
+        relevant = [r or a for r, a in zip(relevant, agreed)]
 
         specificity = self._specificity([t for _, t in candidates], set(tokens(question)))
         ranked = sorted(
@@ -744,8 +781,14 @@ class AnswerSynthesizer:
         valid = {n for n, _ in numbered}
         passage_terms = [(n, set(tokens(p.text))) for n, p in numbered]
         out_lines: List[str] = []
-        for line in (text or "").splitlines():
+        lines = (text or "").splitlines()
+        for index, line in enumerate(lines):
             line = re.sub(r"\s*\[(?!\d)[^\]]*\]", "", line)
+            if _TABLE_ROW_RE.match(line):
+                row = AnswerSynthesizer._attribute_table_row(line, lines[index + 1:index + 2], valid, passage_terms, min_support)
+                if row:
+                    out_lines.append(row)
+                continue
             marker_match = re.match(r"^\s*(?:[-*]|\d+[.)])\s+", line)
             marker = marker_match.group(0) if marker_match else ""
             kept = []
@@ -774,6 +817,27 @@ class AnswerSynthesizer:
             elif not line.strip():
                 out_lines.append("")
         return re.sub(r"\n{3,}", "\n\n", "\n".join(out_lines)).strip()
+
+    @staticmethod
+    def _attribute_table_row(
+        line: str, following: List[str], valid: Set[int], passage_terms: List[Tuple[int, Set[str]]], min_support: float,
+    ) -> Optional[str]:
+        """
+        A table row with its source cited in the last cell, or None when no source supports it. The header
+        and the line under it state no facts, so they stay as they are.
+        """
+        line = line.strip()
+        if _TABLE_DIVIDER_RE.match(line) or (following and _TABLE_DIVIDER_RE.match(following[0])):
+            return line
+        if any(int(n) in valid for n in re.findall(r"\[(\d+)\]", line)):
+            return line
+        terms = set(tokens(line))
+        support = [(len(terms & p_terms) / len(terms), n) for n, p_terms in passage_terms] if terms else []
+        overlap, best = max(support, key=lambda pair: pair[0], default=(0.0, None))
+        if best is None or overlap < min_support:
+            logger.info(f"Dropping unsupported table row: {line[:100]!r}")
+            return None
+        return f"{line.rstrip('|').rstrip()} [{best}] |"
 
     @staticmethod
     def _drop_paraphrased_findings(findings: List[str], sections: List[Tuple[str, str]]) -> List[str]:
@@ -833,12 +897,20 @@ class AnswerSynthesizer:
         A section left with nothing new is dropped.
         """
         seen: List[Set[str]] = []
+        seen_openings: List[Set[str]] = []
+        seen_rows: List[Set[str]] = []
         cleaned: List[Tuple[str, str]] = []
         for heading, text in sections:
+            text = AnswerSynthesizer._drop_repeated_tables(text, seen_rows)
             kept_lines: List[str] = []
             opening = True
             adds_something = False
             for line in text.splitlines():
+                if _TABLE_ROW_RE.match(line):
+                    # Rows of one table are alike by design
+                    kept_lines.append(line)
+                    adds_something = True
+                    continue
                 prefix = re.match(r"^\s*(?:[-*]|\d+[.)])\s+", line)
                 marker = prefix.group(0) if prefix else ""
                 body = line[len(marker):]
@@ -847,8 +919,12 @@ class AnswerSynthesizer:
                     terms = set(tokens(_CITATION_RE.sub("", sentence)))
                     if len(terms) >= 4:
                         repeated = any(_jaccard(terms, prior) >= threshold for prior in seen)
-                        if repeated and not opening:
+                        repeated_opening = opening and any(_jaccard(terms, prior) >= threshold for prior in seen_openings)
+                        if repeated_opening or (repeated and not opening):
+                            opening = False
                             continue
+                        if opening:
+                            seen_openings.append(terms)
                         opening = False
                         adds_something = adds_something or not repeated
                     elif terms:
@@ -865,6 +941,24 @@ class AnswerSynthesizer:
             if new_text and adds_something:
                 cleaned.append((heading, new_text))
         return cleaned
+
+    @staticmethod
+    def _drop_repeated_tables(text: str, seen_rows: List[Set[str]]) -> str:
+        """Remove a table whose rows mostly appear in earlier sections. Adds the rows it keeps to `seen_rows`."""
+        kept: List[str] = []
+        new_rows: List[Set[str]] = []
+        for is_table, block in itertools.groupby(text.splitlines(), key=lambda line: bool(_TABLE_ROW_RE.match(line))):
+            lines = list(block)
+            if is_table:
+                start = next((i + 1 for i, line in enumerate(lines) if _TABLE_DIVIDER_RE.match(line)), 0)
+                rows = [set(tokens(_CITATION_RE.sub("", line))) for line in lines[start:]]
+                repeated = sum(any(_jaccard(row, old) >= 0.6 for old in seen_rows) for row in rows if row)
+                if rows and repeated > len(rows) / 2:
+                    continue
+                new_rows += [row for row in rows if row]
+            kept += lines
+        seen_rows += new_rows
+        return "\n".join(kept)
 
     @staticmethod
     def _covered_points(sections: List[Tuple[str, str]], max_chars: int = 900) -> str:
@@ -948,6 +1042,47 @@ class AnswerSynthesizer:
         return "\n".join(lines).strip()
 
     @staticmethod
+    def _clean_markdown_tables(text: str) -> str:
+        """
+        Repair common small-model Markdown table glitches:
+        - Move trailing citation markers (e.g. '| col | [12]') inside the last table cell.
+        - Strip citation markers from table separator lines ('| --- | [12]').
+        - Drop orphan separator lines that have no header row above them.
+        - Drop a header whose rows were all removed.
+        """
+        divider_re = _TABLE_DIVIDER_RE
+        trailing_cite_re = re.compile(r"^(.*?\|)\s*((?:\[\d+\]\s*)+)$")
+        lines = text.splitlines()
+        cleaned: List[str] = []
+        for idx, line in enumerate(lines):
+            stripped = line.strip()
+            if stripped.startswith("|"):
+                cite_match = trailing_cite_re.match(stripped)
+                if cite_match:
+                    row_body, cites = cite_match.group(1), cite_match.group(2).strip()
+                    next_line = lines[idx + 1].strip() if idx + 1 < len(lines) else ""
+                    is_header = bool(divider_re.match(next_line))
+                    if divider_re.match(row_body) or is_header:
+                        stripped = row_body
+                    else:
+                        stripped = f"{row_body[:-1].rstrip()} {cites} |"
+                if divider_re.match(stripped):
+                    prev = cleaned[-1].strip() if cleaned else ""
+                    if not prev.startswith("|") or divider_re.match(prev):
+                        # Orphan divider with no valid header row above it
+                        continue
+                cleaned.append(stripped)
+            else:
+                cleaned.append(line)
+        kept: List[str] = []
+        for idx, line in enumerate(cleaned):
+            if divider_re.match(line) and not (idx + 1 < len(cleaned) and cleaned[idx + 1].startswith("|")):
+                kept.pop()
+                continue
+            kept.append(line)
+        return "\n".join(kept)
+
+    @staticmethod
     def _finalize_citations(raw_answer: str, sources: List[Passage]) -> tuple[str, List[Dict[str, Any]]]:
         """
         Drop any references section the model appended, remove citations to sources that
@@ -966,6 +1101,7 @@ class AnswerSynthesizer:
             if not skipping:
                 kept.append(line)
         text = "\n".join(kept).strip()
+        text = AnswerSynthesizer._clean_markdown_tables(text)
 
         renumber: Dict[int, int] = {}
 
@@ -982,6 +1118,7 @@ class AnswerSynthesizer:
         text = _CITATION_RE.sub(_replace, text)
         # Tidy spaces left behind by removed citations
         text = re.sub(r"[ \t]+([.,;:])", r"\1", text)
+        text = AnswerSynthesizer._clean_markdown_tables(text)
 
         citations = []
         for original, num in sorted(renumber.items(), key=lambda item: item[1]):

@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import asyncio
 import httpx
 from typing import Dict, Any, List, Optional, Sequence, Tuple
@@ -9,6 +10,45 @@ from app.models.llm_metrics import LLMCallMetrics
 from app.services.ollama_utils import ollama_format, ollama_options, post_generate
 
 logger = logging.getLogger(__name__)
+
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _ungrounded_numbers(claim_text: str, evidence_snippet: str) -> List[str]:
+    """
+    Returns notable numbers (decimals, percentages, or multi-digit numbers) present in the
+    claim that do not appear in the evidence snippet. Helps catch swapped/invented metrics.
+    """
+    def value(raw: str) -> str:
+        # "1,000" and "1000" are one number, and so are "4.50" and "4.5"
+        token = raw.replace(",", "")
+        return token.rstrip("0").rstrip(".") if token.count(".") == 1 else token
+
+    # Whole numbers are compared, so "10" is not found inside "2010"
+    present = {value(raw) for raw in _NUMBER_RE.findall(evidence_snippet or "")}
+    missing: List[str] = []
+    for raw in _NUMBER_RE.findall(claim_text or ""):
+        token = value(raw)
+        # Skip plain single-digit integers (often prose counts like "2 steps")
+        if len(token) == 1 and "." not in token:
+            continue
+        if token not in present:
+            missing.append(raw)
+    return missing
+
+
+def _apply_numeric_check(claim_text: str, evidence_snippet: str, result: Dict[str, Any]) -> Dict[str, Any]:
+    """Downgrade SUPPORTED claims whose notable numbers do not appear in the evidence snippet."""
+    if result.get("validation_status") != "SUPPORTED":
+        return result
+    missing = _ungrounded_numbers(claim_text, evidence_snippet)
+    if not missing:
+        return result
+    return {
+        "support_score": min(float(result.get("support_score", 0.5)), 0.5),
+        "validation_status": "WEAK_SUPPORT",
+        "reason": f"Number(s) not verbatim in evidence: {', '.join(missing[:3])}",
+    }
 
 
 class ClaimValidatorError(Exception):
@@ -139,11 +179,11 @@ class ClaimValidator:
                     if not isinstance(reason, str) or not reason.strip():
                         raise ClaimValidatorError("reason must be a non-empty string.")
 
-                    return {
+                    return _apply_numeric_check(claim_text, evidence_snippet, {
                         "support_score": support_score,
                         "validation_status": validation_status,
                         "reason": reason.strip()
-                    }
+                    })
 
             except (httpx.TimeoutException, httpx.HTTPStatusError, httpx.RequestError) as e:
                 logger.warning(
@@ -199,7 +239,7 @@ class ClaimValidator:
                             result = await self.validate_claim(claim_text, evidence)
                         except ClaimValidatorError as e:
                             result = {"support_score": 0.0, "validation_status": "UNSUPPORTED", "reason": f"Validation failed: {e}"}
-                    out.append(result)
+                    out.append(_apply_numeric_check(claim_text, evidence, result))
                 return out
 
         batches = [list(items[i:i + batch_size]) for i in range(0, len(items), batch_size)]

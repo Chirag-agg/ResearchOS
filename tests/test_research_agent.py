@@ -160,7 +160,7 @@ async def test_unfinished_task_is_tried_again_without_repeating_itself():
 
     pipeline = FakePipeline({f"https://{n}.com/": PAGE for n in "abcdef"})
     result = await ResearchAgent(llm, pipeline, FakeValidator(), Writer()).run("Explain ResNet")
-    assert pipeline.searches == ["ResNet authors", "ILSVRC 2015 winner"]
+    assert [s for s in pipeline.searches if s != "Explain ResNet"] == ["ResNet authors", "ILSVRC 2015 winner"]
     assert "ResNet authors" in llm.asked("agent_query")[1]
     assert len(pipeline.fetched) == len(set(pipeline.fetched))
     assert [f.claim_text for f in result.findings] == [CLAIM, "ResNet won ILSVRC 2015."]

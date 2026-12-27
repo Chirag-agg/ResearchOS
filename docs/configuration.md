@@ -16,6 +16,7 @@ The defaults below suit a laptop with a 6 GB graphics card. [`app/core/config.py
 - [Research rounds](#research-rounds)
 - [Agent](#agent)
 - [Large GPUs](#large-gpus)
+- [A website of recorded runs](#a-website-of-recorded-runs)
 
 ## Model
 
@@ -27,6 +28,8 @@ The defaults below suit a laptop with a 6 GB graphics card. [`app/core/config.py
 | `OLLAMA_NUM_CTX` | `8192` | Context window. Ollama's own default can be too small and cuts long prompts without warning |
 | `OLLAMA_TEMPERATURE` | `0.0` | 0 keeps runs as repeatable as possible |
 | `OLLAMA_STRUCTURED_OUTPUT` | `true` | Holds the model to each step's JSON format (Ollama 0.5+) |
+| `PLANNER_LLM_MODEL` | unset | Another model for planning and finding gaps in research rounds. On a small GPU, switching between two models costs time |
+| `SYNTHESIS_LLM_MODEL` | unset | Another model for writing the report, in every mode |
 | `OPENAI_BASE_URL` | `http://localhost:8000/v1` | Server address when `LLM_BACKEND=openai` |
 | `OPENAI_API_KEY` | empty | Key for that server, if it needs one |
 | `LLM_THINKING` | unset | For reasoning models on an OpenAI-compatible server: `true` or `false` turns thinking on or off |
@@ -53,6 +56,11 @@ Run `ollama ps` during a run. If the PROCESSOR column shows part of the model on
 | `ENABLE_ARXIV` | `false` | Ask arXiv's own API as well. SearXNG already covers it, with fewer limits |
 | `ENABLE_SEMANTIC_SCHOLAR` | `false` | The same for Semantic Scholar |
 | `SEMANTIC_SCHOLAR_API_KEY` | empty | Optional key; without one, requests are often refused |
+| `ENABLE_GITHUB` | `false` | Also search GitHub repositories. Useful for software questions. Search terms are sent to GitHub |
+| `GITHUB_TOKEN` | empty | Optional; raises GitHub's limit of 10 searches a minute |
+| `ENABLE_HUGGINGFACE` | `false` | Also search models on Hugging Face. Useful for AI questions. Search terms are sent to Hugging Face |
+| `HUGGINGFACE_TOKEN` | empty | Optional |
+| `DOMAIN_COOLDOWN_HOURS` | `24.0` | How long to skip a site after it refuses two visits; `0` never skips |
 | `RERANKER_MODEL` | `cross-encoder/ms-marco-MiniLM-L-12-v2` | Orders results by relevance. Downloaded on first use; empty turns it off |
 | `RERANKER_DEVICE` | empty | `cuda` or `cpu`; empty picks the GPU when PyTorch supports it |
 
@@ -83,6 +91,8 @@ Used by Quick, Deep and Technical. The interface sets the number of rounds and t
 | `AGENT_ROUNDS` | `3` | Times it may review its work and go out again |
 | `AGENT_STEPS_PER_TASK` | `4` | Decisions to search or open pages, per task |
 | `AGENT_PAGES_PER_STEP` | `2` | Pages opened at each of those |
+| `AGENT_SURVEY_PAGES` | `10` | For reports: pages found by searching the whole question |
+| `AGENT_SKIMMED_PAGES` | `3` | For reports: extra pages fetched with each search |
 | `AGENT_TIME_LIMIT_MINUTES` | `60` | After this it stops searching and writes the answer |
 
 ## Large GPUs
@@ -124,3 +134,14 @@ LLM_MODEL=your-model
 ```
 
 The server then sets the context length, and the `OLLAMA_*` settings do nothing. `0.85` leaves some GPU memory for the reranker.
+
+## A website of recorded runs
+
+The interface can be exported as plain files that show finished runs without a backend, for a portfolio or a demo. The runs are the JSON files in `frontend/public/demo/api/v1/`, one for each API reply.
+
+```bash
+cd frontend
+NEXT_PUBLIC_RECORDED=true npx next build
+```
+
+In PowerShell, set it first with `$env:NEXT_PUBLIC_RECORDED="true"`, and clear it afterwards. The website is in `frontend/out/`. If it will not be at the root of its address, also set `NEXT_PUBLIC_BASE_PATH`, for example `/ResearchOS`.

@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import asyncio
 import httpx
 from typing import List, Dict, Any
@@ -12,6 +13,55 @@ from app.models.llm_metrics import LLMCallMetrics
 from app.services.ollama_utils import ollama_format, ollama_options, post_generate
 
 logger = logging.getLogger(__name__)
+
+# Generic words that describe the evaluation axis rather than the subject itself
+_GENERIC_AXIS_TERMS = {
+    "compare", "comparison", "best", "top", "current", "latest", "open", "source",
+    "opensource", "models", "model", "tools", "tool", "apps", "app", "requirements",
+    "requirement", "quality", "latency", "speed", "vram", "memory", "ram", "gpu",
+    "cpu", "consumer", "quantization", "quantized", "fp8", "fp4", "int4", "int8",
+    "gguf", "awq", "license", "licensing", "licenses", "commercial", "pricing",
+    "price", "cost", "benchmark", "benchmarks", "evaluation", "performance",
+    "metrics", "metric", "features", "feature", "privacy", "sync", "hosting", "self",
+    "question", "optimize", "how", "what", "which", "when", "where", "why", "does",
+    "for", "with", "and", "the", "are", "from", "into", "over", "under", "about",
+    "that", "this", "based", "guide", "running", "local", "inference",
+}
+
+
+def _topic_anchor_terms(question: str) -> List[str]:
+    """Extract core subject terms (excluding year and generic comparison/metric words)."""
+    tokens = re.findall(r"[A-Za-z0-9]+", question or "")
+    anchors: List[str] = []
+    seen = set()
+    for token in tokens:
+        low = token.lower()
+        if len(low) < 2 or low.isdigit() or low in _GENERIC_AXIS_TERMS or low in seen:
+            continue
+        seen.add(low)
+        anchors.append(token)
+    return anchors
+
+
+def _anchor_followup_query(query: str, question: str) -> str:
+    """
+    Ensure a generic attribute-only follow-up query stays anchored to the subject of the
+    research question. Prevents queries like 'VRAM quantization consumer GPU' from pulling
+    unrelated LLM articles during a TTS research run, while leaving already-specific domain
+    queries untouched.
+    """
+    anchors = _topic_anchor_terms(question)
+    if not anchors:
+        return query
+    q_words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", query or "") if not w.isdigit() and len(w) > 1]
+    if not q_words or any(a.lower() in q_words for a in anchors):
+        return query
+    # Only prepend the topic anchor if every word in the query is a generic axis/hardware term
+    if not all(w in _GENERIC_AXIS_TERMS for w in q_words):
+        return query
+    acronym = next((a for a in anchors if a.isupper() and 2 <= len(a) <= 6), None)
+    prefix = acronym if acronym else " ".join(anchors[:2])
+    return f"{prefix} {query}".strip()
 
 
 class ResearchPlannerError(Exception):
@@ -224,12 +274,16 @@ class ResearchPlannerV2:
         if parsed_response is None:
             raise ResearchPlannerError("Planning failed to produce valid result.")
 
-        # Map to database models
+        # Map to database models (keeping every follow-up anchored to the main subject)
         queries_list: List[FollowupQuery] = []
         for q_item in parsed_response["followup_queries"]:
+            raw_query = q_item["query"].strip()
+            anchored_query = _anchor_followup_query(raw_query, question)
+            if anchored_query != raw_query:
+                logger.info(f"Anchored follow-up query: '{raw_query}' -> '{anchored_query}'")
             query_obj = FollowupQuery(
                 session_id=session_id,
-                query=q_item["query"].strip(),
+                query=anchored_query,
                 reason=q_item["reason"].strip(),
                 priority=FollowupPriority(q_item["priority"])
             )

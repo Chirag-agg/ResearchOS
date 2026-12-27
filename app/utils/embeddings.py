@@ -74,6 +74,12 @@ def keep_distinct(
     return kept
 
 
+def embed(texts: Sequence[str]):
+    """One unit vector per text, or None when no embedding model is available. Blocking."""
+    model = _model() if texts else None
+    return None if model is None else model.encode(list(texts), normalize_embeddings=True, batch_size=64)
+
+
 def matching_statements(texts: Sequence[str], threshold: float = 0.82) -> List[Tuple[int, int]]:
     """
     Pairs of statements that say the same thing: similar in meaning and with the same numbers. Empty

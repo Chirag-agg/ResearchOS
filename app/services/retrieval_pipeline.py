@@ -8,7 +8,7 @@ import time
 import urllib.parse
 import uuid
 from collections import defaultdict
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from pydantic import BaseModel
 
@@ -19,6 +19,7 @@ from app.services.scraper import ScraperService
 from app.services.credibility import CredibilityService
 from app.models.fetched_page import FetchedPage
 from app.models.telemetry import TelemetryEventType
+from app.utils.recency import is_recency_sensitive
 from app.utils.deduplication import canonicalize_url, get_simhash, is_near_duplicate
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,41 @@ NON_TEXT_DOMAINS = {
 # Loaded cross-encoders, shared across runs (loading takes several seconds)
 _ENCODER_CACHE: dict = {}
 _ENCODER_LOCK = threading.Lock()
+
+# Domains that repeatedly refused automated visits (domain -> (refusals, cooldown_until_ts))
+_DOMAIN_COOLDOWN: Dict[str, tuple[int, float]] = {}
+_COOLDOWN_FAILURE_THRESHOLD = 2
+
+
+# How a refusal shows up in a failed fetch. Timeouts and lost connections are not refusals: they say
+# more about this computer's connection than about the site.
+_REFUSED_RE = re.compile(r"refused the visit|\b(?:401|403|429)\b")
+
+
+def _refused(page: Any) -> bool:
+    return bool(page is not None and page.fetch_status == "failed" and _REFUSED_RE.search(page.error_message or ""))
+
+
+def _is_domain_cooling_down(url: str) -> bool:
+    entry = _DOMAIN_COOLDOWN.get(_domain(url))
+    if not entry:
+        return False
+    _, until = entry
+    return time.time() < until
+
+
+def _record_domain_outcome(url: str, success: bool) -> None:
+    domain = _domain(url)
+    if success:
+        _DOMAIN_COOLDOWN.pop(domain, None)
+        return
+    count, _ = _DOMAIN_COOLDOWN.get(domain, (0, 0.0))
+    count += 1
+    if count >= _COOLDOWN_FAILURE_THRESHOLD:
+        cooldown_seconds = max(0.0, float(settings.DOMAIN_COOLDOWN_HOURS) * 3600.0)
+        _DOMAIN_COOLDOWN[domain] = (count, time.time() + cooldown_seconds)
+    else:
+        _DOMAIN_COOLDOWN[domain] = (count, 0.0)
 
 # Pages shorter than this are treated as failed extractions
 MIN_CONTENT_CHARS = 400
@@ -125,6 +161,31 @@ def _fulltext_preference(url: str) -> int:
     if domain.endswith("semanticscholar.org") or domain.endswith("researchgate.net"):
         return 0
     return 1
+
+
+_YEAR_RE = re.compile(r"\b(19\d{2}|20[0-3]\d)\b")
+
+
+def _infer_year(candidate: SearchCandidate, current_year: int) -> Optional[int]:
+    """Extract a publication year from metadata, arXiv IDs, URLs, titles, or snippets."""
+    raw = candidate.source_metadata.get("year") or str(candidate.source_metadata.get("published", ""))[:4]
+    if raw:
+        try:
+            y = int(raw)
+            if 1990 <= y <= current_year + 1:
+                return y
+        except (TypeError, ValueError):
+            pass
+    # arXiv IDs encode YYMM (e.g. arxiv.org/abs/2507.18446 -> 2025)
+    arxiv_match = re.search(r"arxiv\.org/(?:abs|pdf|html)/(\d{2})\d{2}\.\d+", candidate.url, re.I)
+    if arxiv_match:
+        y = 2000 + int(arxiv_match.group(1))
+        if 2007 <= y <= current_year + 1:
+            return y
+    # Fall back to the newest plausible year mentioned in URL/title/snippet
+    years = [int(y) for y in _YEAR_RE.findall(f"{candidate.url} {candidate.title} {candidate.snippet}")]
+    valid = [y for y in years if 1995 <= y <= current_year + 1]
+    return max(valid) if valid else None
 
 
 def _is_non_text(url: str) -> bool:
@@ -431,6 +492,7 @@ class RetrievalPipeline:
             domain_counts[_domain(c.url)] += 1
 
         current_year = datetime.datetime.now().year
+        recency_sensitive = is_recency_sensitive(question)
         ranked_pool = []
         for c in candidates:
             text_terms = _terms(f"{c.title} {c.snippet}")
@@ -447,12 +509,11 @@ class RetrievalPipeline:
             credibility_score = self.credibility_service.get_credibility_score(c.url)
 
             freshness_score = 0.5
-            year = c.source_metadata.get("year") or str(c.source_metadata.get("published", ""))[:4]
-            if year:
-                try:
-                    freshness_score = max(0.0, 1.0 - ((current_year - int(year)) * 0.05))
-                except (TypeError, ValueError):
-                    pass
+            year = _infer_year(c, current_year)
+            if year is not None:
+                # Steeper decay when the user asks about current/latest performance
+                decay = 0.14 if recency_sensitive else 0.05
+                freshness_score = max(0.0, 1.0 - (max(0, current_year - year) * decay))
 
             citation_score = 0.0
             if "citationCount" in c.source_metadata:
@@ -465,14 +526,24 @@ class RetrievalPipeline:
             domain = _domain(c.url)
             diversity_score = 1.0 / domain_counts[domain] if domain_counts[domain] > 1 else 1.0
 
-            final_score = (
-                0.45 * retrieval_score
-                + 0.20 * consensus
-                + 0.20 * credibility_score
-                + 0.05 * freshness_score
-                + 0.05 * citation_score
-                + 0.05 * diversity_score
-            )
+            if recency_sensitive:
+                final_score = (
+                    0.40 * retrieval_score
+                    + 0.15 * consensus
+                    + 0.18 * credibility_score
+                    + 0.20 * freshness_score
+                    + 0.02 * citation_score
+                    + 0.05 * diversity_score
+                )
+            else:
+                final_score = (
+                    0.45 * retrieval_score
+                    + 0.20 * consensus
+                    + 0.20 * credibility_score
+                    + 0.05 * freshness_score
+                    + 0.05 * citation_score
+                    + 0.05 * diversity_score
+                )
 
             c.scores.update({
                 "lexical": lexical,
@@ -547,6 +618,7 @@ class RetrievalPipeline:
             logger.warning(f"CrossEncoder scoring failed, keeping heuristic order: {e}")
             return candidates
 
+        recency_sensitive = is_recency_sensitive(question)
         decisions_by_url = {d.url: d for d in self.decisions}
         for idx, c in enumerate(candidates):
             question_score, query_score, title_score = (float(x) for x in scores[3 * idx:3 * idx + 3])
@@ -558,14 +630,24 @@ class RetrievalPipeline:
             if question and _named_in(c.title, question):
                 c.scores["named_in_question"] = 1.0
                 semantic = max(semantic, 0.99)
-            c.final_score = (
-                0.55 * semantic
-                + 0.15 * c.scores.get("consensus", 0.0)
-                + 0.15 * c.scores.get("credibility", 0.5)
-                + 0.05 * c.scores.get("lexical", 0.0)
-                + 0.05 * c.scores.get("freshness", 0.5)
-                + 0.05 * c.scores.get("citation", 0.0)
-            )
+            if recency_sensitive:
+                c.final_score = (
+                    0.50 * semantic
+                    + 0.12 * c.scores.get("consensus", 0.0)
+                    + 0.13 * c.scores.get("credibility", 0.5)
+                    + 0.05 * c.scores.get("lexical", 0.0)
+                    + 0.18 * c.scores.get("freshness", 0.5)
+                    + 0.02 * c.scores.get("citation", 0.0)
+                )
+            else:
+                c.final_score = (
+                    0.55 * semantic
+                    + 0.15 * c.scores.get("consensus", 0.0)
+                    + 0.15 * c.scores.get("credibility", 0.5)
+                    + 0.05 * c.scores.get("lexical", 0.0)
+                    + 0.05 * c.scores.get("freshness", 0.5)
+                    + 0.05 * c.scores.get("citation", 0.0)
+                )
             decision = decisions_by_url.get(c.url)
             if decision:
                 decision.final_score = c.final_score
@@ -630,8 +712,17 @@ class RetrievalPipeline:
             needed = fetch_k - len(fetched)
             if needed <= 0 or cursor >= len(ranked):
                 break
-            batch = ranked[cursor:cursor + needed]
-            cursor += len(batch)
+            batch: List[SearchCandidate] = []
+            while cursor < len(ranked) and len(batch) < needed:
+                candidate = ranked[cursor]
+                cursor += 1
+                # Skip domains currently in refusal cooldown so open sources get the budget
+                if _is_domain_cooling_down(candidate.url) and len((candidate.snippet or "").strip()) < MIN_ABSTRACT_CHARS:
+                    logger.info(f"Skipping {candidate.url}: domain in refusal cooldown")
+                    continue
+                batch.append(candidate)
+            if not batch:
+                break
             selected.extend(batch)
             fetched.extend(await self._fetch_pages(batch, telemetry, session_id))
         return selected, fetched
@@ -678,9 +769,12 @@ class RetrievalPipeline:
                 logger.warning(f"Failed to fetch {candidate.url}: {res}")
                 res = None
 
+            if _refused(res):
+                _record_domain_outcome(candidate.url, success=False)
             content = (res.content or "") if res is not None else ""
             abstract = (candidate.snippet or "").strip()
             if len(content) >= MIN_CONTENT_CHARS:
+                _record_domain_outcome(candidate.url, success=True)
                 page = FetchedPage(
                     search_result_id=uuid.uuid4(),  # placeholder, linked in coordinator
                     url=candidate.url,
